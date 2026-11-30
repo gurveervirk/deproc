@@ -41,14 +41,70 @@ def _root_label(
     return root_id if root_id is not None else "<no root id>"
 
 
-def _log_shadowed(fqn: str, detached: int) -> None:
+def _log_shadowed(fqn: str, removed: int) -> None:
     logger.warning(
         "namespace portion '%s' is shadowed by a regular package of the "
-        "same name in another root; its %d module(s) stay indexed "
-        "without a parent package",
+        "same name in another root; its %d module(s) are not indexed",
         fqn,
-        detached,
+        removed,
     )
+
+
+def _remove_subtrees(registry: EntityRegistry, entity_ids: Sequence[SymbolID]) -> None:
+    children: dict[SymbolID, list[SymbolID]] = {}
+    for entity in registry.values():
+        if entity.parent_id is not None:
+            children.setdefault(entity.parent_id, []).append(entity.id)
+    for entity_id in entity_ids:
+        entity = registry.get(entity_id)
+        if entity is None:
+            continue
+        parent = registry.get(entity.parent_id) if entity.parent_id else None
+        if isinstance(parent, (PythonNamespacePackage, PythonPackage)):
+            parent.submodule_ids = [
+                child_id for child_id in parent.submodule_ids if child_id != entity_id
+            ]
+        pending = [entity_id]
+        while pending:
+            current = pending.pop()
+            pending.extend(children.get(current, ()))
+            registry.remove(current)
+
+
+def _drop_losing_packages(
+    registries: Sequence[EntityRegistry],
+    root_labels: Mapping[str | None, str] | None,
+) -> None:
+    by_fqn: dict[str, list[tuple[int, PythonPackage]]] = {}
+    for index, registry in enumerate(registries):
+        for entity in registry.values():
+            if isinstance(entity, PythonPackage):
+                by_fqn.setdefault(entity.fqn, []).append((index, entity))
+    for fqn in sorted(by_fqn, key=lambda name: (name.count("."), name)):
+        present = sorted(
+            (
+                (index, package)
+                for index, package in by_fqn[fqn]
+                if package.id in registries[index]
+            ),
+            key=lambda item: item[0],
+        )
+        if len({index for index, _ in present}) < 2:
+            continue
+        winner_index, winner = present[0]
+        losers = [item for item in present if item[0] != winner_index]
+        for index, package in losers:
+            _remove_subtrees(registries[index], [package.id])
+        logger.warning(
+            "regular package '%s' is defined in more than one root; using %s, "
+            "ignoring %s",
+            fqn,
+            _root_label(winner.source_root_id, root_labels),
+            ", ".join(
+                _root_label(package.source_root_id, root_labels)
+                for _, package in losers
+            ),
+        )
 
 
 def find_regular_package_conflicts(
@@ -95,24 +151,24 @@ def apply_regular_package_precedence(
     *,
     root_labels: Mapping[str | None, str] | None = None,
 ) -> list[ShadowedNamespacePortion]:
-    """Apply Python's rule that a regular package wins over a namespace portion.
+    """Keep only the packages and modules Python would import from these roots.
 
     A namespace portion in one registry is shadowed when a different registry
     holds a regular package (one with ``__init__.py``) of the same name, or of
-    an ancestor name. Python then never imports that portion, so its container
-    is removed and the modules it held stay in the registry without a parent.
-    A warning is logged for each regular package name that more than one
-    registry defines; all of them are kept.
+    an ancestor name. Python then never imports that portion, so it is removed
+    with the modules under it. When several registries define a regular
+    package of the same name, the first registry's copy is kept and the others
+    are removed with everything under them. A warning is logged for each.
 
     Args:
-        registries: The per-root link results, before they are merged.
-        root_labels: Names for roots in the warning, by source root id.
+        registries: The per-root link results, before they are merged, in
+            Python path order.
+        root_labels: Names for roots in the warnings, by source root id.
             Unlabelled roots show their id.
 
     Returns:
-        The shadowed portions, with the module IDs each one detached.
+        The shadowed portions, with the IDs of the modules removed under each.
     """
-    _log_conflicts(find_regular_package_conflicts(registries), root_labels)
     regular_by_registry = [
         {
             entity.fqn
@@ -152,6 +208,7 @@ def apply_regular_package_precedence(
             )
             shadowed.append(portion)
             _log_shadowed(container.fqn, len(detached))
+    _drop_losing_packages(registries, root_labels)
     return shadowed
 
 
@@ -217,8 +274,8 @@ def apply_regular_package_precedence_to_registry(
             ):
                 kept.append(child_id)
                 continue
-            child.parent_id = None
             detached.append(child.id)
+        _remove_subtrees(registry, detached)
         removed = owner is not None or (bool(detached) and not kept)
         if removed:
             parent = registry.get(container.parent_id) if container.parent_id else None
@@ -248,28 +305,18 @@ def apply_regular_package_precedence_to_registry(
 def _drop_portion(
     registry: EntityRegistry, container: PythonNamespacePackage
 ) -> list[SymbolID]:
-    detached: list[SymbolID] = []
+    removed: list[SymbolID] = []
     pending = [container]
     while pending:
         current = pending.pop()
-        parent = registry.get(current.parent_id) if current.parent_id else None
-        if isinstance(parent, (PythonNamespacePackage, PythonPackage)):
-            parent.submodule_ids = [
-                entity_id
-                for entity_id in parent.submodule_ids
-                if entity_id != current.id
-            ]
-        registry.remove(current.id)
         for child_id in current.submodule_ids:
             child = registry.get(child_id)
-            if child is None:
-                continue
             if isinstance(child, PythonNamespacePackage):
                 pending.append(child)
-            else:
-                child.parent_id = None
-                detached.append(child.id)
-    return sorted(detached)
+            elif child is not None:
+                removed.append(child.id)
+    _remove_subtrees(registry, [container.id])
+    return sorted(removed)
 
 
 __all__ = [
