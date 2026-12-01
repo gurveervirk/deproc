@@ -79,22 +79,22 @@ for registry in registries:
 ```
 
 - A namespace package contributed by several roots becomes one `PythonNamespacePackage` after `merge_from()`.
-- `apply_regular_package_precedence()` applies Python's import rule: a regular package (`__init__.py`) in one root wins over a same-named namespace portion, or one under it, in another root. Call it on the per-root registries before merging. The shadowed container is removed, its modules stay in the registry with `parent_id = None`, and the returned `ShadowedNamespacePortion` objects (`fqn`, `path`, `registry_index`, `detached_ids`) say what was detached. A warning is logged on `deproc.plugins.python.utils.packages`.
+- `apply_regular_package_precedence()` applies Python's import rule: a regular package (`__init__.py`) in one root wins over a same-named namespace portion, or one under it, in another root. Call it on the per-root registries before merging, in `sys.path` order. The shadowed portion is removed with everything under it, and the returned `ShadowedNamespacePortion` objects (`fqn`, `path`, `registry_index`, `detached_ids`) list the modules removed. A warning is logged on `deproc.plugins.python.utils.packages`.
 - `apply_regular_package_precedence()` compares separate per-root registries. To link several roots into one registry instead, give each root's context its `source_root_id` and reuse one `entity_registry`. `PythonLinker.link_files()` then applies the same rule to the whole registry after every call, in any root order, and drops the removed containers from the nodes it returns. `apply_regular_package_precedence_to_registry(registry)` does the same on demand, for example on registries combined with `merge_from()`, and calling it again changes nothing.
 - `PythonLinker(apply_package_precedence=False)` turns the automatic pass off. The linker then neither prunes the registry nor logs the same-name warning, and you can still call `apply_regular_package_precedence_to_registry()` yourself. The default is `True`.
 - A nested namespace portion, such as `acme.sub` in a root other than the one holding the regular `acme`, is only detected when the roots have different `source_root_id` values. Without them only a portion whose name is exactly the regular package's name is removed.
-- Two regular packages with the same name in different roots are both kept, because Python would import only the first on its path. `find_regular_package_conflicts(registries)` lists them as `RegularPackageConflict` objects (`fqn`, `source_root_ids`), and both precedence functions log a warning for each one. Pass `root_labels={root_id: label}` (`None` for the root without an id) to either precedence function to name roots in that warning; unlabelled roots show their id.
+- Two regular packages with the same name in different roots: `apply_regular_package_precedence()` keeps the copy in the earliest registry and removes the others with everything under them, as Python imports only the first on its path. A shared registry has no root order, so `apply_regular_package_precedence_to_registry()` and the linker keep all copies. `find_regular_package_conflicts(registries)` lists them as `RegularPackageConflict` objects (`fqn`, `source_root_ids`), and both precedence functions log a warning for each one. Pass `root_labels={root_id: label}` (`None` for the root without an id) to either precedence function to name roots in that warning; unlabelled roots show their id.
 
 ### Does root order matter?
 
-Checked with Python 3.12.11, importing in both `sys.path` orders:
+Checked with Python 3.12.11, importing in both `sys.path` orders; `tests/test_root_order_precedence.py` compares deproc with Python's importer in every root order:
 
 | Layout across two roots | Order matters in Python? | deproc result |
 |---|---|---|
-| Regular `acme` in one root, plain `acme` folder in the other | No. The regular package always wins, so the plain folder's modules cannot be imported. | Same hierarchy in any root order. The plain folder's modules stay indexed with no parent. |
+| Regular `acme` in one root, plain `acme` folder in the other | No. The regular package always wins, so the plain folder's modules cannot be imported. | Same hierarchy in any root order. The plain folder's modules are removed. |
 | Plain `acme` folder in both roots | No. Both portions are used. | One namespace package holding both, in any root order. |
-| Regular `acme` in one root, plain `acme/sub` folder in the other | No. `acme/sub` in the other root is never imported. | Detached in any root order, when the roots have different `source_root_id` values. |
-| Regular `acme` in both roots | Yes. The first root on `sys.path` wins and the other's modules cannot be imported. | Both kept and a warning logged. deproc does not choose a winner because it does not model root order. |
+| Regular `acme` in one root, plain `acme/sub` folder in the other | No. `acme/sub` in the other root is never imported. | Removed in any root order, when the roots have different `source_root_id` values. |
+| Regular `acme` in both roots | Yes. The first root on `sys.path` wins and the other's modules cannot be imported. | Per-root registries: the first registry's copy is kept and the others are removed. Shared registry: both kept. A warning is logged either way. |
 
 ## MRO / inheritance utilities
 

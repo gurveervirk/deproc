@@ -68,13 +68,14 @@ When several roots contribute the same package name, deproc follows Python's
 import rule:
 
 - A regular package (`__init__.py`) in one root wins over a same-named namespace
-  portion in another root, in any root order. The shadowed container is removed
-  and its modules stay indexed with no parent.
+  portion in another root, in any root order. The shadowed portion and its
+  modules are removed.
 - Namespace portions with the same name in several roots become one namespace
   package.
-- Two regular packages with the same name in different roots are both kept, and a
-  warning names the roots, because Python would import whichever comes first on
-  its path.
+- When regular packages with the same name are in several per-root registries,
+  the first registry's copy wins and the others are removed, as on `sys.path`.
+  A shared registry has no root order, so it keeps all of them.
+  A warning names the roots in both cases.
 
 `PythonLinker.link_files()` applies this rule automatically when roots share one
 registry; `PythonLinker(apply_package_precedence=False)` turns it off.

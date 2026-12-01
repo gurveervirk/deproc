@@ -150,7 +150,7 @@ def test_shared_registry_drops_namespace_portion_shadowed_by_a_regular_package(
     assert isinstance(package, PythonPackage)
     assert package.submodule_ids == [_module(registry, "acme.a").id]
     assert _module(registry, "acme.a").parent_id == package.id
-    assert _module(registry, "acme.billing").parent_id is None
+    assert registry.get_ids_by_fqn("acme.billing") == set()
 
 
 @pytest.mark.parametrize("order", [("core", "plugins"), ("plugins", "core")])
@@ -165,7 +165,7 @@ def test_shared_registry_keeps_modules_of_the_regular_root_in_nested_namespaces(
     (sub,) = _containers(registry, "acme.sub")
     assert sub.parent_id == package.id
     assert sub.submodule_ids == [_module(registry, "acme.sub.x").id]
-    assert _module(registry, "acme.sub.y").parent_id is None
+    assert registry.get_ids_by_fqn("acme.sub.y") == set()
     assert _containers(registry, "acme") == []
 
 
@@ -198,7 +198,7 @@ def test_shared_registry_without_root_ids_still_drops_a_same_named_portion(tmp_p
     )
 
     assert _containers(registry, "acme") == []
-    assert _module(registry, "acme.billing").parent_id is None
+    assert registry.get_ids_by_fqn("acme.billing") == set()
 
 
 def test_shared_registry_without_root_ids_cannot_tell_nested_portions_apart(tmp_path):
@@ -233,11 +233,13 @@ def test_precedence_function_for_one_registry_reports_and_is_idempotent(tmp_path
         _link_into(registry, tmp_path, name, files, name)
         merged.merge_from(registry)
     assert len(_containers(merged, "acme")) == 1
+    billing_id = _module(merged, "acme.billing").id
 
     shadowed = apply_regular_package_precedence_to_registry(merged)
 
     assert [portion.fqn for portion in shadowed] == ["acme"]
-    assert shadowed[0].detached_ids == (_module(merged, "acme.billing").id,)
+    assert shadowed[0].detached_ids == (billing_id,)
+    assert merged.get_ids_by_fqn("acme.billing") == set()
     assert _containers(merged, "acme") == []
     assert apply_regular_package_precedence_to_registry(merged) == []
 
@@ -456,9 +458,8 @@ def test_conflict_warning_names_roots_by_their_labels(tmp_path, caplog):
         )
 
     assert _conflict_messages(caplog) == [
-        "regular package 'acme' is defined in more than one root "
-        "(/work/app [project], /work/shared [source]); Python imports only the "
-        "first one on its path, and all of them stay indexed"
+        "regular package 'acme' is defined in more than one root; using "
+        "/work/app [project], ignoring /work/shared [source]"
     ]
 
 
@@ -474,10 +475,10 @@ def test_conflict_warning_falls_back_to_root_ids_for_unlabelled_roots(tmp_path, 
         )
 
     (message,) = _conflict_messages(caplog)
-    assert "(<no root id>, /work/shared [source], vendor)" in message
+    assert "using <no root id>, ignoring /work/shared [source], vendor" in message
 
 
-def test_conflict_warning_without_labels_is_unchanged(tmp_path, caplog):
+def test_conflict_warning_without_labels_shows_root_ids(tmp_path, caplog):
     registries = _per_root_registries(
         tmp_path, TWO_REGULAR, {"first": None, "second": "shared"}
     )
@@ -486,9 +487,8 @@ def test_conflict_warning_without_labels_is_unchanged(tmp_path, caplog):
         apply_regular_package_precedence(registries)
 
     assert _conflict_messages(caplog) == [
-        "regular package 'acme' is defined in more than one root "
-        "(<no root id>, shared); Python imports only the first one on its path, "
-        "and all of them stay indexed"
+        "regular package 'acme' is defined in more than one root; using "
+        "<no root id>, ignoring shared"
     ]
 
 

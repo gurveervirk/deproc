@@ -45,6 +45,8 @@ def test_regular_package_wins_over_namespace_portion_in_either_order(tmp_path):
             [regular, namespace] if order == "regular-first" else [namespace, regular]
         )
 
+        b_id = _module(namespace, "ns.b").id
+
         shadowed = apply_regular_package_precedence(registries)
 
         assert [portion.fqn for portion in shadowed] == ["ns"]
@@ -53,8 +55,8 @@ def test_regular_package_wins_over_namespace_portion_in_either_order(tmp_path):
             for registry in registries
             for entity in registry.values()
         )
-        assert _module(namespace, "ns.b").parent_id is None
-        assert shadowed[0].detached_ids == (_module(namespace, "ns.b").id,)
+        assert namespace.get_ids_by_fqn("ns.b") == set()
+        assert shadowed[0].detached_ids == (b_id,)
         regular_package = next(
             entity for entity in regular.values() if isinstance(entity, PythonPackage)
         )
@@ -74,7 +76,7 @@ def test_shadowed_portion_is_removed_before_the_registries_are_merged(tmp_path):
     (package,) = [merged.get(entity_id) for entity_id in merged.get_ids_by_fqn("ns")]
     assert isinstance(package, PythonPackage)
     assert package.submodule_ids == [_module(regular, "ns.a").id]
-    assert _module(merged, "ns.b").parent_id is None
+    assert merged.get_ids_by_fqn("ns.b") == set()
 
 
 def test_namespace_portions_without_a_regular_package_are_left_alone(tmp_path):
@@ -98,12 +100,13 @@ def test_namespace_subpackage_inside_the_regular_root_is_kept(tmp_path):
         {"ns/__init__.py": "", "ns/sub/x.py": "class X: pass\n"},
     )
     namespace = _link_root(tmp_path, "namespace", {"ns/sub/y.py": "class Y: pass\n"})
+    y_id = _module(namespace, "ns.sub.y").id
 
     shadowed = apply_regular_package_precedence([regular, namespace])
 
     assert [portion.fqn for portion in shadowed] == ["ns"]
     assert shadowed[0].registry_index == 1
-    assert shadowed[0].detached_ids == (_module(namespace, "ns.sub.y").id,)
+    assert shadowed[0].detached_ids == (y_id,)
     assert not any(
         isinstance(entity, PythonNamespacePackage) for entity in namespace.values()
     )
@@ -118,7 +121,7 @@ def test_namespace_subpackage_inside_the_regular_root_is_kept(tmp_path):
     )
     assert kept[0].parent_id == regular_package.id
     assert kept[0].submodule_ids == [_module(regular, "ns.sub.x").id]
-    assert _module(namespace, "ns.sub.y").parent_id is None
+    assert namespace.get_ids_by_fqn("ns.sub.y") == set()
 
 
 def test_registries_without_foreign_regular_packages_are_untouched(tmp_path):
