@@ -27,7 +27,7 @@ Packages: `deproc-core`, `deproc-python`, `deproc-java`, `deproc-utils-tree-sitt
 - [ ] Push the tag; `publish.yml` runs `extract-package`, then `test` and `provenance`, then `publish` in the `pypi-<package>` environment
 - [ ] Check the `provenance` job: a completed scan, a notice that nothing changed, or a warning that the scanner was unavailable
 - [ ] Confirm the new version is visible on PyPI and installs in a clean environment
-- [ ] Publish the GitHub release for the tag with the release notes
+- [ ] The release notes are in the annotated tag message; GitHub releases are not published
 
 ## After release
 
