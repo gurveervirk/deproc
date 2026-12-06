@@ -5,7 +5,6 @@ import tempfile as tf
 from deproc.core.context import Context
 from deproc.plugins.python.parser import PythonSourceParser
 from deproc.plugins.python.parser.models import (
-    ComplexBinding,
     PythonConstant,
     SimpleBinding,
     VariableDeclaration,
@@ -149,11 +148,72 @@ class TestVariableExtraction:
         assert isinstance(var_decl.variable_binding, SimpleBinding)
         assert var_decl.variable_binding.fqn.endswith(".FOO")
 
-    def test_tuple_unpacking(self):
-        var_decl, source_file = self._get_variable("a, b = 1, 2")
-        assert isinstance(var_decl, VariableDeclaration)
-        assert var_decl.parent_id == source_file.id
-        assert isinstance(var_decl.variable_binding, ComplexBinding)
+    def _get_variables(self, code: str, path: str | None = None):
+        ctx = Context()
+        if path is None:
+            with tf.NamedTemporaryFile(mode="w", suffix=".py", delete=False) as tmp:
+                path = tmp.name
+        with open(path, "w") as f:
+            f.write(code)
+        source_file = parser.parse_file(path, ctx)
+        variables = [ctx.entity_registry.get(i) for i in source_file.variable_ids]
+        return variables, source_file
+
+    def test_tuple_unpacking_binds_each_name(self):
+        variables, source_file = self._get_variables("a, b = 1, 2")
+        assert [v.variable_binding.name for v in variables] == ["a", "b"]
+        for var_decl in variables:
+            assert type(var_decl) is VariableDeclaration
+            assert var_decl.parent_id == source_file.id
+            assert isinstance(var_decl.variable_binding, SimpleBinding)
+            assert var_decl.variable_binding.fqn == (
+                f"{source_file.fqn}.{var_decl.variable_binding.name}"
+            )
+        assert len({v.id for v in variables}) == 2
+
+    def test_destructuring_source_range_is_the_bound_name(self):
+        variables, _ = self._get_variables("a, rest = 1, 2")
+        ranges = [
+            (
+                v.source_range.lineno,
+                v.source_range.col_offset,
+                v.source_range.end_col_offset,
+            )
+            for v in variables
+        ]
+        assert ranges == [(1, 0, 1), (1, 3, 7)]
+        assert all(v.value_range is not None for v in variables)
+
+    def test_destructuring_forms_bind_every_name(self):
+        code = (
+            "(c, d) = (3, 4)\n"
+            "e, *rest = [5, 6, 7]\n"
+            "[f, g] = [8, 9]\n"
+            "(h, (i, j)) = 1, (2, 3)\n"
+            "n, = [1]\n"
+        )
+        variables, _ = self._get_variables(code)
+        names = [v.variable_binding.name for v in variables]
+        assert names == ["c", "d", "e", "rest", "f", "g", "h", "i", "j", "n"]
+
+    def test_destructuring_skips_attribute_and_subscript_targets(self):
+        variables, _ = self._get_variables("o.attr, k = 1, 2\nx[0], m = 1, 2\n")
+        assert [v.variable_binding.name for v in variables] == ["k", "m"]
+
+    def test_destructuring_detects_constants_per_name(self):
+        variables, _ = self._get_variables("LIMIT, count = 10, 0")
+        assert [(type(v), v.variable_binding.name) for v in variables] == [
+            (PythonConstant, "LIMIT"),
+            (VariableDeclaration, "count"),
+        ]
+
+    def test_destructuring_ids_are_stable_across_parses(self):
+        with tf.NamedTemporaryFile(mode="w", suffix=".py", delete=False) as tmp:
+            path = tmp.name
+        first, _ = self._get_variables("a, b = 1, 2", path)
+        second, _ = self._get_variables("a, b = 1, 2", path)
+        assert len(first) == 2
+        assert [v.id for v in first] == [v.id for v in second]
 
 
 class TestControlFlowImports:

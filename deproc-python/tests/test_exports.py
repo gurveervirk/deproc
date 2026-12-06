@@ -75,6 +75,18 @@ class TestBuildModuleExports:
 
         assert build_module_exports(reg) == {"pkg.mod": {"Visible"}}
 
+    def test_includes_public_destructured_names(self, tmp_path):
+        from deproc.plugins.python.parser import PythonSourceParser
+
+        path = tmp_path / "billing.py"
+        path.write_text("rate, _cache, *rest = 1, 2, 3\n")
+        ctx = Context()
+        module = PythonSourceParser().parse_file(str(path), ctx)
+
+        assert build_module_exports(ctx.entity_registry) == {
+            module.fqn: {"rate", "rest"}
+        }
+
     def test_wildcard_reexports_are_transitive(self):
         reg = EntityRegistry()
         base = _make_module("pkg.base", ["Visible"])

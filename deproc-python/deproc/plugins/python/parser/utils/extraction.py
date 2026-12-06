@@ -3,7 +3,6 @@ from tree_sitter import Node
 
 from ..models import (
     Annotation,
-    ComplexBinding,
     PythonConstant,
     PythonTypeAlias,
     Signature,
@@ -107,6 +106,19 @@ def _select_variable_declaration_type(name: str) -> type[VariableDeclaration]:
     return VariableDeclaration
 
 
+_DESTRUCTURING_PATTERNS = ("pattern_list", "tuple_pattern", "list_pattern")
+
+
+def _bound_identifiers(pattern: Node) -> list[Node]:
+    identifiers: list[Node] = []
+    for child in pattern.named_children:
+        if child.type == "identifier":
+            identifiers.append(child)
+        elif child.type in (*_DESTRUCTURING_PATTERNS, "list_splat_pattern"):
+            identifiers.extend(_bound_identifiers(child))
+    return identifiers
+
+
 def collect_from_assignment_node(
     node: Node,
     parent_fqn: str | None,
@@ -119,28 +131,31 @@ def collect_from_assignment_node(
 
     left = node.child_by_field_name("left")
     name = node_text(left)
-    left_range = create_source_range(left, source_id=source_file_id) if left else None
 
     if node.type == "assignment":
-        if left and left.type in ("pattern_list", "tuple_pattern"):
+        if left and left.type in _DESTRUCTURING_PATTERNS:
             right = node.child_by_field_name("right")
             value_range = (
                 create_source_range(right, source_id=source_file_id) if right else None
             )
-            variable_binding = ComplexBinding(
-                source_range=left_range,
-            )
-
-            variable_declaration_type = _select_variable_declaration_type(name)
-            variables.append(
-                variable_declaration_type(
-                    parent_id=parent_id,
-                    variable_binding=variable_binding,
-                    source_range=source_range,
-                    value_range=value_range,
-                    type_annotation=None,
+            for identifier in _bound_identifiers(left):
+                bound_name = node_text(identifier)
+                variable_declaration_type = _select_variable_declaration_type(
+                    bound_name
                 )
-            )
+                variables.append(
+                    variable_declaration_type(
+                        parent_id=parent_id,
+                        variable_binding=SimpleBinding(
+                            name=bound_name, fqn=f"{parent_fqn}.{bound_name}"
+                        ),
+                        source_range=create_source_range(
+                            identifier, source_id=source_file_id
+                        ),
+                        value_range=value_range,
+                        type_annotation=None,
+                    )
+                )
 
         elif left and left.type == "identifier":
             variable_binding = SimpleBinding(name=name, fqn=f"{parent_fqn}.{name}")
