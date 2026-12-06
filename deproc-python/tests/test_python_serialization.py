@@ -1,5 +1,9 @@
 from deproc.core.context import Context
-from deproc.core.interfaces.parser.models import SourceRange
+from deproc.core.interfaces.parser.models import (
+    ComplexBinding,
+    SourceRange,
+    VariableDeclaration,
+)
 from deproc.core.runtime.registries.entity import EntityRegistry
 from deproc.plugins.python.linker.models import PythonNamespacePackage, PythonPackage
 from deproc.plugins.python.parser.models import (
@@ -279,3 +283,39 @@ def test_semantic_queries_survive_round_trip():
         restored_result.reason,
     )
     assert original_mro == restored_mro == ["child", "base"]
+
+
+def test_entity_to_record_serializes_each_destructured_name(tmp_path):
+    from deproc.plugins.python.parser import PythonSourceParser
+
+    path = tmp_path / "billing.py"
+    path.write_text("a, *rest = [1, 2, 3]\nLIMIT, (b, c) = 10, (2, 3)\n")
+    ctx = Context()
+    PythonSourceParser().parse_file(str(path), ctx)
+
+    records = [entity_to_record(e) for e in ctx.entity_registry.values()]
+    variables = sorted(
+        (r["name"], r["type"]) for r in records if r and r["type"] != "PYTHON_MODULE"
+    )
+
+    assert variables == [
+        ("LIMIT", "CONSTANT"),
+        ("a", "VARIABLE"),
+        ("b", "VARIABLE"),
+        ("c", "VARIABLE"),
+        ("rest", "VARIABLE"),
+    ]
+
+
+def test_entity_to_record_skips_binding_without_a_name():
+    source_range = SourceRange(lineno=1, end_lineno=1, col_offset=0, end_col_offset=4)
+    variable = VariableDeclaration(
+        id="destructured",
+        parent_id="module-id",
+        source_range=source_range,
+        variable_binding=ComplexBinding(source_range=source_range),
+        value_range=None,
+        type_annotation=None,
+    )
+
+    assert entity_to_record(variable) is None

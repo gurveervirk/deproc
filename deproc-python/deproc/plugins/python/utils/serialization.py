@@ -100,15 +100,15 @@ def entity_to_record(
         vb = getattr(entity, "variable_binding", None)
         if not vb:
             return None
-        name = vb.name
-        full_path = vb.fqn or name
+        name = getattr(vb, "name", None)
+        full_path = getattr(vb, "fqn", None) or name
         entity_type = "CONSTANT" if isinstance(entity, PythonConstant) else "TYPE_ALIAS"
     elif isinstance(entity, VariableDeclaration):
         vb = getattr(entity, "variable_binding", None)
         if not vb:
             return None
-        name = vb.name
-        full_path = vb.fqn or name
+        name = getattr(vb, "name", None)
+        full_path = getattr(vb, "fqn", None) or name
         entity_type = "VARIABLE"
     elif isinstance(entity, PythonModule):
         name = entity.fqn.split(".")[-1] if entity.fqn else Path(entity.path).stem
