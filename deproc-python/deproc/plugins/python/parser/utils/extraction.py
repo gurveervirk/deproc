@@ -115,7 +115,11 @@ _LITERAL_SEQUENCES = ("expression_list", "tuple", "list")
 
 
 def _elements(node: Node) -> list[Node]:
-    return [child for child in node.named_children if child.type != "comment"]
+    return [
+        child
+        for child in node.named_children
+        if child.type not in ("comment", "line_continuation")
+    ]
 
 
 def _assigned_value(node: Node) -> Node | None:

@@ -211,3 +211,26 @@ def test_value_and_path_match_python_assignment(tmp_path, seed):
             assert _follow(assigned, path) == expected[name], (source, name)
             checked += 1
     assert checked > 200
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "a, *\\\nrest = 1, 2, 3\n",
+        "a, \\\nb = 1, 2\n",
+        "a, b = 1, \\\n2\n",
+        "a, b, c = (1, \\\n2, 3)\n",
+        "first, *rest, \\\nlast = load()\n",
+    ],
+)
+def test_line_continuations_do_not_shift_names_or_values(tmp_path, source):
+    environment = {"load": lambda: [1, 2, 3, 4]}
+    expected = {}
+    exec(source, dict(environment), expected)
+
+    variables = _parse(tmp_path, source)
+
+    assert set(variables) == set(expected)
+    for name, (text, path) in variables.items():
+        assigned = eval(f"({text})", dict(environment))
+        assert _follow(assigned, path) == expected[name], name
