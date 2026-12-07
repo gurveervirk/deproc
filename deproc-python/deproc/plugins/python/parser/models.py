@@ -14,6 +14,10 @@ from deproc.core.interfaces.parser.models import (
     SourceRange,
     SymbolID,
     TypeDefinition,
+    UnpackFromEnd,
+    UnpackItem,
+    UnpackRest,
+    UnpackStep,
     VariableDeclaration,
 )
 
@@ -78,5 +82,9 @@ __all__ = [
     "SourceFile",
     "SourceRange",
     "SymbolID",
+    "UnpackFromEnd",
+    "UnpackItem",
+    "UnpackRest",
+    "UnpackStep",
     "VariableDeclaration",
 ]

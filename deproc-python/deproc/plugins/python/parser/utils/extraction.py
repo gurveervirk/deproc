@@ -9,6 +9,10 @@ from ..models import (
     SimpleBinding,
     SourceRange,
     SymbolID,
+    UnpackFromEnd,
+    UnpackItem,
+    UnpackRest,
+    UnpackStep,
     VariableDeclaration,
 )
 from .tree_sitter_python import create_source_range, node_text
@@ -107,16 +111,67 @@ def _select_variable_declaration_type(name: str) -> type[VariableDeclaration]:
 
 
 _DESTRUCTURING_PATTERNS = ("pattern_list", "tuple_pattern", "list_pattern")
+_LITERAL_SEQUENCES = ("expression_list", "tuple", "list")
 
 
-def _bound_identifiers(pattern: Node) -> list[Node]:
-    identifiers: list[Node] = []
-    for child in pattern.named_children:
-        if child.type == "identifier":
-            identifiers.append(child)
-        elif child.type in (*_DESTRUCTURING_PATTERNS, "list_splat_pattern"):
-            identifiers.extend(_bound_identifiers(child))
-    return identifiers
+def _elements(node: Node) -> list[Node]:
+    return [child for child in node.named_children if child.type != "comment"]
+
+
+def _assigned_value(node: Node) -> Node | None:
+    value = node.child_by_field_name("right")
+    while value is not None and value.type == "assignment":
+        value = value.child_by_field_name("right")
+    return value
+
+
+def _literal_items(value: Node, target_count: int, starred: bool) -> list[Node] | None:
+    while value.type == "parenthesized_expression" and len(_elements(value)) == 1:
+        value = _elements(value)[0]
+    if value.type not in _LITERAL_SEQUENCES:
+        return None
+    items = _elements(value)
+    if any(item.type == "list_splat" for item in items):
+        return None
+    if len(items) == target_count or (starred and len(items) >= target_count - 1):
+        return items
+    return None
+
+
+def _destructured_bindings(
+    pattern: Node, value: Node | None, path: list[UnpackStep]
+) -> list[tuple[Node, Node | None, list[UnpackStep]]]:
+    targets = _elements(pattern)
+    count = len(targets)
+    star = next(
+        (i for i, t in enumerate(targets) if t.type == "list_splat_pattern"), None
+    )
+    items = (
+        _literal_items(value, count, star is not None)
+        if value is not None and not path
+        else None
+    )
+    bindings: list[tuple[Node, Node | None, list[UnpackStep]]] = []
+    for position, target in enumerate(targets):
+        if position == star:
+            step: UnpackStep = UnpackRest(position, count - position - 1)
+            target_value, target_path = value, [*path, step]
+            target = _elements(target)[0]
+        elif star is None or position < star:
+            step = UnpackItem(position)
+            target_value, target_path = value, [*path, step]
+            if items is not None:
+                target_value, target_path = items[position], []
+        else:
+            step = UnpackFromEnd(count - position)
+            target_value, target_path = value, [*path, step]
+            if items is not None:
+                target_value, target_path = items[position - count], []
+        if target.type == "identifier":
+            bindings.append((target, target_value, target_path))
+        elif target.type in _DESTRUCTURING_PATTERNS:
+            bindings.extend(_destructured_bindings(target, target_value, target_path))
+    return bindings
 
 
 def collect_from_assignment_node(
@@ -134,11 +189,9 @@ def collect_from_assignment_node(
 
     if node.type == "assignment":
         if left and left.type in _DESTRUCTURING_PATTERNS:
-            right = node.child_by_field_name("right")
-            value_range = (
-                create_source_range(right, source_id=source_file_id) if right else None
-            )
-            for identifier in _bound_identifiers(left):
+            for identifier, value, value_path in _destructured_bindings(
+                left, _assigned_value(node), []
+            ):
                 bound_name = node_text(identifier)
                 variable_declaration_type = _select_variable_declaration_type(
                     bound_name
@@ -152,7 +205,12 @@ def collect_from_assignment_node(
                         source_range=create_source_range(
                             identifier, source_id=source_file_id
                         ),
-                        value_range=value_range,
+                        value_range=(
+                            create_source_range(value, source_id=source_file_id)
+                            if value
+                            else None
+                        ),
+                        value_path=value_path,
                         type_annotation=None,
                     )
                 )
@@ -160,7 +218,7 @@ def collect_from_assignment_node(
         elif left and left.type == "identifier":
             variable_binding = SimpleBinding(name=name, fqn=f"{parent_fqn}.{name}")
 
-            right = node.child_by_field_name("right")
+            right = _assigned_value(node)
             value_range = (
                 create_source_range(right, source_id=source_file_id) if right else None
             )
