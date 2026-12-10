@@ -82,7 +82,7 @@ All entities extend `Entity` with deterministic UUID5 IDs derived from `(parent_
 | `SemanticContainer` | Package-like entity that several roots can contribute to | `semantic_key`, `contribution_ids`, `merge_from()` |
 | `TypeDefinition` | Class/type | `fqn`, `method_ids`, `inner_type_ids`, `property_ids`, `visibility` |
 | `FunctionLike` | Function/method | `fqn`, `signature`, `visibility` |
-| `VariableDeclaration` | Variable/constant | `variable_binding`, `value_range`, `type_annotation`, `modifiers` |
+| `VariableDeclaration` | Variable/constant | `variable_binding`, `value_range`, `value_path` (`UnpackItem`, `UnpackFromEnd`, `UnpackRest` steps for destructured names), `type_annotation`, `modifiers` |
 | `ControlFlowBlock` | If/except branch | `branch`, `import_stmt_ids`, `type_ids`, `function_ids`, `variable_ids` |
 | `ControlFlowGroup` | Group of related blocks | `group_type`, `block_ids` |
 

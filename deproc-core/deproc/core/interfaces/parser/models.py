@@ -95,12 +95,47 @@ class ComplexBinding:
     source_range: SourceRange | None
 
 
+@dataclass(frozen=True)
+class UnpackItem:
+    """The item at `index`, counting from 0 at the start."""
+
+    index: int
+
+
+@dataclass(frozen=True)
+class UnpackFromEnd:
+    """The item at `index`, counting from 1 at the end."""
+
+    index: int
+
+
+@dataclass(frozen=True)
+class UnpackRest:
+    """A new list of the items left after `start` items and before the last `end`."""
+
+    start: int
+    end: int
+
+
+type UnpackStep = UnpackItem | UnpackFromEnd | UnpackRest
+
+
 @dataclass(kw_only=True)
 class VariableDeclaration(Entity):
+    """A variable bound by an assignment.
+
+    Attributes:
+        value_range: The expression the value comes from.
+        value_path: Steps from that expression to this variable's value, each applied
+            to the items of one iteration of the previous result. Empty when the
+            expression is the value. Item counts are not checked.
+    """
+
     type: str = field(default="VARIABLE")
     source_range: SourceRange
     variable_binding: SimpleBinding | ComplexBinding
     value_range: SourceRange | None
+    value_path: list[UnpackStep] = field(default_factory=list)
     type_annotation: SourceRange | None
     modifiers: list[str] = field(default_factory=list)
 
