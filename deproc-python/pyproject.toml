@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "deproc-python"
-version = "0.5.1"
+version = "0.5.2"
 description = "Python language plugin for deproc."
 readme = "README.md"
 authors = [
