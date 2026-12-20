@@ -113,3 +113,106 @@ class TestDiscovery:
             assert results[0].version == "2.31.0"
             assert results[0].top_level_modules == ["requests"]
             assert results[0].editable_origin is None
+
+
+def _write_dist_info(
+    site_packages: str,
+    dist_info_name: str,
+    files: dict[str, str],
+) -> None:
+    dist_info = os.path.join(site_packages, dist_info_name)
+    os.makedirs(dist_info)
+    for name, content in files.items():
+        with open(os.path.join(dist_info, name), "w") as f:
+            f.write(content)
+
+
+class TestTopLevelFromRecord:
+    def test_infers_top_level_from_record_without_top_level_txt(self):
+        record = "\n".join(
+            [
+                "acme/__init__.py,sha256=abc,10",
+                "acme/core.py,sha256=abc,10",
+                "acme/__pycache__/core.cpython-312.pyc,,",
+                "acme\\windows.py,sha256=abc,10",
+                "acme_ns/billing/__init__.py,sha256=abc,10",
+                "acme_single.py,sha256=abc,10",
+                "_acme_speedups.cpython-312-darwin.so,sha256=abc,10",
+                "_acme_win.cp312-win_amd64.pyd,sha256=abc,10",
+                "__pycache__/acme_single.cpython-312.pyc,,",
+                "acme_hook.pth,sha256=abc,10",
+                "acme_assets/logo.png,sha256=abc,10",
+                "README.md,sha256=abc,10",
+                "../../../bin/acme,sha256=abc,10",
+                "/usr/local/bin/acme-tool,sha256=abc,10",
+                "acme-1.0.dist-info/METADATA,sha256=abc,10",
+                "acme-1.0.dist-info/licenses/LICENSE,sha256=abc,10",
+                "acme-1.0.dist-info/RECORD,,",
+                "",
+            ]
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            _write_dist_info(
+                tmp,
+                "acme-1.0.dist-info",
+                {"METADATA": "Name: acme\nVersion: 1.0\n\n", "RECORD": record},
+            )
+            results = list_installed_packages(tmp)
+            assert len(results) == 1
+            assert results[0].top_level_modules == [
+                "_acme_speedups",
+                "_acme_win",
+                "acme",
+                "acme_ns",
+                "acme_single",
+            ]
+
+    def test_empty_top_level_txt_falls_back_to_record(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _write_dist_info(
+                tmp,
+                "acme-1.0.dist-info",
+                {
+                    "METADATA": "Name: acme\nVersion: 1.0\n\n",
+                    "RECORD": "acme/__init__.py,sha256=abc,10\n",
+                    "top_level.txt": "\n",
+                },
+            )
+            assert list_installed_packages(tmp)[0].top_level_modules == ["acme"]
+
+    def test_top_level_txt_takes_precedence_over_record(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _write_dist_info(
+                tmp,
+                "acme-1.0.dist-info",
+                {
+                    "METADATA": "Name: acme\nVersion: 1.0\n\n",
+                    "RECORD": "acme/__init__.py,,\nacme_extra.py,,\n",
+                    "top_level.txt": "acme\n",
+                },
+            )
+            assert list_installed_packages(tmp)[0].top_level_modules == ["acme"]
+
+    def test_editable_install_does_not_infer_from_record(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _write_dist_info(
+                tmp,
+                "acme-1.0.dist-info",
+                {
+                    "METADATA": "Name: acme\nVersion: 1.0\n\n",
+                    "RECORD": "_editable_impl_acme.pth,,\n_editable_impl_acme.py,,\n",
+                    "direct_url.json": (
+                        '{"url": "file:///src/acme", "dir_info": {"editable": true}}'
+                    ),
+                },
+            )
+            assert list_installed_packages(tmp)[0].top_level_modules == []
+
+    def test_missing_record_and_top_level_txt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _write_dist_info(
+                tmp,
+                "acme-1.0.dist-info",
+                {"METADATA": "Name: acme\nVersion: 1.0\n\n"},
+            )
+            assert list_installed_packages(tmp)[0].top_level_modules == []

@@ -1,4 +1,6 @@
 import ast
+import csv
+import json
 import os
 from dataclasses import dataclass, field
 
@@ -40,6 +42,8 @@ def list_installed_packages(site_packages_path: str) -> list[PackageInfo]:
             version = meta.get("Version", "")
 
             top_level = _parse_top_level(os.path.join(dist_path, "top_level.txt"))
+            if not top_level and not _is_editable(dist_path):
+                top_level = _top_level_from_record(site_packages_path, dist_path)
 
             install_path = site_packages_path
             mtime = _dir_mtime(dist_path)
@@ -177,6 +181,43 @@ def _parse_top_level(top_level_path: str) -> list[str]:
         return []
     with open(top_level_path) as f:
         return [line.strip() for line in f if line.strip()]
+
+
+_MODULE_SUFFIXES = (".py", ".pyc", ".so", ".pyd")
+
+
+def _top_level_from_record(site_packages_path: str, dist_path: str) -> list[str]:
+    record_path = os.path.join(dist_path, "RECORD")
+    if not os.path.exists(record_path):
+        return []
+    names: set[str] = set()
+    with open(record_path, newline="", encoding="utf-8") as f:
+        for row in csv.reader(f):
+            if not row:
+                continue
+            path = row[0].replace("\\", "/")
+            if os.path.isabs(path):
+                try:
+                    path = os.path.relpath(path, site_packages_path)
+                except ValueError:
+                    continue
+            parts = os.path.normpath(path).replace("\\", "/").split("/")
+            if parts[0] == ".." or not parts[-1].endswith(_MODULE_SUFFIXES):
+                continue
+            name = parts[0] if len(parts) > 1 else parts[0].split(".", 1)[0]
+            if name.isidentifier() and name != "__pycache__":
+                names.add(name)
+    return sorted(names)
+
+
+def _is_editable(dist_path: str) -> bool:
+    try:
+        with open(os.path.join(dist_path, "direct_url.json"), encoding="utf-8") as f:
+            direct_url = json.load(f)
+    except (OSError, ValueError):
+        return False
+    dir_info = direct_url.get("dir_info") if isinstance(direct_url, dict) else None
+    return isinstance(dir_info, dict) and dir_info.get("editable") is True
 
 
 def _dir_mtime(path: str) -> float:
