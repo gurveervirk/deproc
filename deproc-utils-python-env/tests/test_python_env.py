@@ -216,3 +216,30 @@ class TestTopLevelFromRecord:
                 {"METADATA": "Name: acme\nVersion: 1.0\n\n"},
             )
             assert list_installed_packages(tmp)[0].top_level_modules == []
+
+    def test_record_skips_blank_rows_and_paths_on_another_drive(self):
+        other_drive = os.path.abspath(os.sep + "acme_other_drive")
+        record = "\n".join(
+            [
+                "acme/__init__.py,sha256=abc,10",
+                "",
+                f"{other_drive}/acme_elsewhere/core.py,sha256=abc,10",
+                "",
+            ]
+        )
+        real_relpath = os.path.relpath
+
+        def relpath(path, start=os.curdir):
+            if path.startswith(other_drive):
+                raise ValueError("path is on mount 'D:', start on mount 'C:'")
+            return real_relpath(path, start)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            _write_dist_info(
+                tmp,
+                "acme-1.0.dist-info",
+                {"METADATA": "Name: acme\nVersion: 1.0\n\n", "RECORD": record},
+            )
+            with patch("os.path.relpath", relpath):
+                results = list_installed_packages(tmp)
+            assert results[0].top_level_modules == ["acme"]
