@@ -219,14 +219,6 @@ class TestTopLevelFromRecord:
 
     def test_record_skips_blank_rows_and_paths_on_another_drive(self):
         other_drive = os.path.abspath(os.sep + "acme_other_drive")
-        record = "\n".join(
-            [
-                "acme/__init__.py,sha256=abc,10",
-                "",
-                f"{other_drive}/acme_elsewhere/core.py,sha256=abc,10",
-                "",
-            ]
-        )
         real_relpath = os.path.relpath
 
         def relpath(path, start=os.curdir):
@@ -235,6 +227,15 @@ class TestTopLevelFromRecord:
             return real_relpath(path, start)
 
         with tempfile.TemporaryDirectory() as tmp:
+            record = "\n".join(
+                [
+                    "acme/__init__.py,sha256=abc,10",
+                    "",
+                    f"{tmp}/acme_absolute/core.py,sha256=abc,10",
+                    f"{other_drive}/acme_elsewhere/core.py,sha256=abc,10",
+                    "",
+                ]
+            )
             _write_dist_info(
                 tmp,
                 "acme-1.0.dist-info",
@@ -242,4 +243,4 @@ class TestTopLevelFromRecord:
             )
             with patch("os.path.relpath", relpath):
                 results = list_installed_packages(tmp)
-            assert results[0].top_level_modules == ["acme"]
+            assert results[0].top_level_modules == ["acme", "acme_absolute"]
