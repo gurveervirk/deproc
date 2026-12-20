@@ -1,5 +1,6 @@
 import ast
 import csv
+import io
 import json
 import os
 from dataclasses import dataclass, field
@@ -194,13 +195,16 @@ def _top_level_from_record(site_packages_path: str, dist_path: str) -> list[str]
     record_path = os.path.join(dist_path, "RECORD")
     try:
         with open(record_path, newline="", encoding="utf-8") as f:
-            rows = list(csv.reader(f, strict=True))
+            text = f.read()
+        if "\x00" in text:
+            return []
+        rows = [row for row in csv.reader(io.StringIO(text), strict=True) if row]
     except (OSError, ValueError, csv.Error):
+        return []
+    if any(len(row) != 3 for row in rows):
         return []
     names: set[str] = set()
     for row in rows:
-        if not row:
-            continue
         path = row[0].replace("\\", "/")
         if os.path.isabs(path):
             try:

@@ -257,8 +257,9 @@ class TestTopLevelFromRecord:
             )
             for name, record in (
                 ("acme_latin1", b"acme_latin1/caf\xe9.py,,\n"),
-                ("acme_nul", b"acme_nul/__init__.py,,\n\x00\n"),
+                ("acme_nul", b"acme_nul/__init__.py,,\x00\n"),
                 ("acme_quote", b'"acme_quote/__init__.py'),
+                ("acme_fields", b"acme_fields/__init__.py,,\nacme_fields/core.py\n"),
             ):
                 _write_dist_info(
                     tmp,
@@ -275,8 +276,9 @@ class TestTopLevelFromRecord:
             }
             assert modules["acme_ok"] == ["acme_ok"]
             assert modules["acme_latin1"] == []
-            assert modules["acme_nul"] in ([], ["acme_nul"])
+            assert modules["acme_nul"] == []
             assert modules["acme_quote"] == []
+            assert modules["acme_fields"] == []
 
     def test_editable_found_by_pth_does_not_infer_from_record(self):
         with (
