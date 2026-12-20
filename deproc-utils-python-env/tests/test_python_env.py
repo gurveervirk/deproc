@@ -244,3 +244,34 @@ class TestTopLevelFromRecord:
             with patch("os.path.relpath", relpath):
                 results = list_installed_packages(tmp)
             assert results[0].top_level_modules == ["acme", "acme_absolute"]
+
+    def test_unreadable_record_gives_no_modules(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _write_dist_info(
+                tmp,
+                "acme_ok-1.0.dist-info",
+                {
+                    "METADATA": "Name: acme_ok\nVersion: 1.0\n\n",
+                    "top_level.txt": "acme_ok\n",
+                },
+            )
+            for name, record in (
+                ("acme_latin1", b"acme_latin1/caf\xe9.py,,\n"),
+                ("acme_nul", b"acme_nul/__init__.py,,\n\x00\n"),
+            ):
+                _write_dist_info(
+                    tmp,
+                    f"{name}-1.0.dist-info",
+                    {
+                        "METADATA": f"Name: {name}\nVersion: 1.0\n\n",
+                    },
+                )
+                record_path = os.path.join(tmp, f"{name}-1.0.dist-info", "RECORD")
+                with open(record_path, "wb") as f:
+                    f.write(record)
+            modules = {
+                p.name: p.top_level_modules for p in list_installed_packages(tmp)
+            }
+            assert modules["acme_ok"] == ["acme_ok"]
+            assert modules["acme_latin1"] == []
+            assert modules["acme_nul"] in ([], ["acme_nul"])

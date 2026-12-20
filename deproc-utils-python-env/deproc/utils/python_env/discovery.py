@@ -188,25 +188,27 @@ _MODULE_SUFFIXES = (".py", ".pyc", ".so", ".pyd")
 
 def _top_level_from_record(site_packages_path: str, dist_path: str) -> list[str]:
     record_path = os.path.join(dist_path, "RECORD")
-    if not os.path.exists(record_path):
+    try:
+        with open(record_path, newline="", encoding="utf-8") as f:
+            rows = list(csv.reader(f))
+    except (OSError, ValueError, csv.Error):
         return []
     names: set[str] = set()
-    with open(record_path, newline="", encoding="utf-8") as f:
-        for row in csv.reader(f):
-            if not row:
+    for row in rows:
+        if not row:
+            continue
+        path = row[0].replace("\\", "/")
+        if os.path.isabs(path):
+            try:
+                path = os.path.relpath(path, site_packages_path)
+            except ValueError:
                 continue
-            path = row[0].replace("\\", "/")
-            if os.path.isabs(path):
-                try:
-                    path = os.path.relpath(path, site_packages_path)
-                except ValueError:
-                    continue
-            parts = os.path.normpath(path).replace("\\", "/").split("/")
-            if parts[0] == ".." or not parts[-1].endswith(_MODULE_SUFFIXES):
-                continue
-            name = parts[0] if len(parts) > 1 else parts[0].split(".", 1)[0]
-            if name.isidentifier() and name != "__pycache__":
-                names.add(name)
+        parts = os.path.normpath(path).replace("\\", "/").split("/")
+        if parts[0] == ".." or not parts[-1].endswith(_MODULE_SUFFIXES):
+            continue
+        name = parts[0] if len(parts) > 1 else parts[0].split(".", 1)[0]
+        if name.isidentifier() and name != "__pycache__":
+            names.add(name)
     return sorted(names)
 
 
