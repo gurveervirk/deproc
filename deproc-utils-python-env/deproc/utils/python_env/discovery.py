@@ -42,7 +42,11 @@ def list_installed_packages(site_packages_path: str) -> list[PackageInfo]:
             version = meta.get("Version", "")
 
             top_level = _parse_top_level(os.path.join(dist_path, "top_level.txt"))
-            if not top_level and not _is_editable(dist_path):
+            if (
+                not top_level
+                and dist_info_key not in editable_map
+                and not _is_editable(dist_path)
+            ):
                 top_level = _top_level_from_record(site_packages_path, dist_path)
 
             install_path = site_packages_path
@@ -190,7 +194,7 @@ def _top_level_from_record(site_packages_path: str, dist_path: str) -> list[str]
     record_path = os.path.join(dist_path, "RECORD")
     try:
         with open(record_path, newline="", encoding="utf-8") as f:
-            rows = list(csv.reader(f))
+            rows = list(csv.reader(f, strict=True))
     except (OSError, ValueError, csv.Error):
         return []
     names: set[str] = set()

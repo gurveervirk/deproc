@@ -258,6 +258,7 @@ class TestTopLevelFromRecord:
             for name, record in (
                 ("acme_latin1", b"acme_latin1/caf\xe9.py,,\n"),
                 ("acme_nul", b"acme_nul/__init__.py,,\n\x00\n"),
+                ("acme_quote", b'"acme_quote/__init__.py'),
             ):
                 _write_dist_info(
                     tmp,
@@ -275,3 +276,33 @@ class TestTopLevelFromRecord:
             assert modules["acme_ok"] == ["acme_ok"]
             assert modules["acme_latin1"] == []
             assert modules["acme_nul"] in ([], ["acme_nul"])
+            assert modules["acme_quote"] == []
+
+    def test_editable_found_by_pth_does_not_infer_from_record(self):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            tempfile.TemporaryDirectory() as src,
+        ):
+            os.makedirs(os.path.join(src, "acme"))
+            _write_dist_info(
+                tmp,
+                "acme-1.0.dist-info",
+                {
+                    "METADATA": "Name: acme\nVersion: 1.0\n\n",
+                    "RECORD": "__editable__.acme-1.0.pth,,\n"
+                    "__editable___acme_1_0_finder.py,,\n",
+                },
+            )
+            with open(os.path.join(tmp, "__editable__.acme-1.0.pth"), "w") as f:
+                f.write(
+                    "import __editable___acme_1_0_finder; "
+                    "__editable___acme_1_0_finder.install()\n"
+                )
+            with open(os.path.join(tmp, "__editable___acme_1_0_finder.py"), "w") as f:
+                f.write(
+                    "MAPPING: dict[str, str] = "
+                    f"{{'acme': {os.path.join(src, 'acme')!r}}}\n"
+                )
+            pkg = list_installed_packages(tmp)[0]
+            assert pkg.editable_origin is not None
+            assert pkg.top_level_modules == []
