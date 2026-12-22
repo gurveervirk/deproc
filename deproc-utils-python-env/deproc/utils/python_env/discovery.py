@@ -224,7 +224,7 @@ def _is_editable(dist_path: str) -> bool:
     try:
         with open(os.path.join(dist_path, "direct_url.json"), encoding="utf-8") as f:
             direct_url = json.load(f)
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return False
     dir_info = direct_url.get("dir_info") if isinstance(direct_url, dict) else None
     return isinstance(dir_info, dict) and dir_info.get("editable") is True

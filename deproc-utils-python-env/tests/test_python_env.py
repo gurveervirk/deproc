@@ -208,6 +208,30 @@ class TestTopLevelFromRecord:
             )
             assert list_installed_packages(tmp)[0].top_level_modules == []
 
+    def test_deeply_nested_direct_url_is_not_editable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _write_dist_info(
+                tmp,
+                "acme_ok-1.0.dist-info",
+                {
+                    "METADATA": "Name: acme_ok\nVersion: 1.0\n\n",
+                    "top_level.txt": "acme_ok\n",
+                },
+            )
+            _write_dist_info(
+                tmp,
+                "acme_deep-1.0.dist-info",
+                {
+                    "METADATA": "Name: acme_deep\nVersion: 1.0\n\n",
+                    "RECORD": "acme_deep/__init__.py,,\n",
+                    "direct_url.json": "[" * 100_000 + "]" * 100_000,
+                },
+            )
+            modules = {
+                p.name: p.top_level_modules for p in list_installed_packages(tmp)
+            }
+            assert modules == {"acme_ok": ["acme_ok"], "acme_deep": ["acme_deep"]}
+
     def test_missing_record_and_top_level_txt(self):
         with tempfile.TemporaryDirectory() as tmp:
             _write_dist_info(
