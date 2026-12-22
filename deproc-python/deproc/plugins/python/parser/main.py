@@ -848,14 +848,17 @@ def _decode_source(source_bytes: bytes, path: str) -> tuple[str, bytes]:
     except SyntaxError as error:
         encoding = "utf-8"
         problems.append(str(error))
-    if _ASCII_PROBE.decode(encoding, errors="replace") != _ASCII_PROBE.decode():
-        problems.append(f"{encoding} is not ASCII-compatible")
+    if not _is_ascii_compatible(encoding):
+        problems.append(f"{encoding} is not an ASCII-compatible text encoding")
         encoding = "utf-8"
     try:
         source = source_bytes.decode(encoding)
-    except UnicodeDecodeError as error:
+    except UnicodeError as error:
         problems.append(str(error))
-        source = source_bytes.decode(encoding, errors="replace")
+        try:
+            source = source_bytes.decode(encoding, errors="replace")
+        except UnicodeError:
+            source = source_bytes.decode("utf-8", errors="replace")
     try:
         encoded = source.encode("utf-8")
     except UnicodeEncodeError as error:
@@ -869,3 +872,10 @@ def _decode_source(source_bytes: bytes, path: str) -> tuple[str, bytes]:
             "; ".join(problems),
         )
     return source, encoded
+
+
+def _is_ascii_compatible(encoding: str) -> bool:
+    try:
+        return _ASCII_PROBE.decode(encoding) == _ASCII_PROBE.decode()
+    except (LookupError, UnicodeError):
+        return False

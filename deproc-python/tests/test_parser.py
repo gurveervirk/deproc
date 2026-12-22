@@ -605,3 +605,15 @@ class TestSourceEncoding:
             source_file.source.encode("utf-8")
             assert "could not be decoded" in caplog.text
             caplog.clear()
+
+    def test_declaration_naming_a_codec_that_is_not_a_text_encoding(self, caplog):
+        for encoding in ("hex", "rot13", "base64", "zlib", "undefined", "idna"):
+            content = (
+                f"# coding: {encoding}\n".encode() + b'class Invoice:\n    x = "\xe9"\n'
+            )
+            with caplog.at_level("WARNING"):
+                source_file, classes = _parse_bytes(content)
+            assert "Invoice" in classes
+            assert source_file.source.startswith(f"# coding: {encoding}\n")
+            assert "could not be decoded" in caplog.text
+            caplog.clear()
