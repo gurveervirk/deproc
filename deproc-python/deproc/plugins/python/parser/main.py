@@ -36,6 +36,8 @@ from .utils.tree_sitter_python import (
 
 logger = logging.getLogger(__name__)
 
+_ASCII_PROBE = b"# coding=:-_.\n azAZ09"
+
 
 class PythonSourceParser(SourceParser):
     def __init__(self):
@@ -833,20 +835,37 @@ def _decode_source(source_bytes: bytes, path: str) -> tuple[str, bytes]:
     """Return the source text and its UTF-8 bytes.
 
     UTF-8 files are read unchanged. Otherwise the PEP 263 encoding declaration
-    is used, and bytes that still cannot be decoded are replaced.
+    is used when it names an ASCII-compatible codec, and anything that cannot
+    be decoded or re-encoded is replaced.
     """
     try:
         return source_bytes.decode("utf-8"), source_bytes
     except UnicodeDecodeError:
         pass
+    problems: list[str] = []
     try:
         encoding, _ = tokenize.detect_encoding(io.BytesIO(source_bytes).readline)
+    except SyntaxError as error:
+        encoding = "utf-8"
+        problems.append(str(error))
+    if _ASCII_PROBE.decode(encoding, errors="replace") != _ASCII_PROBE.decode():
+        problems.append(f"{encoding} is not ASCII-compatible")
+        encoding = "utf-8"
+    try:
         source = source_bytes.decode(encoding)
-    except (SyntaxError, LookupError, UnicodeDecodeError) as error:
+    except UnicodeDecodeError as error:
+        problems.append(str(error))
+        source = source_bytes.decode(encoding, errors="replace")
+    try:
+        encoded = source.encode("utf-8")
+    except UnicodeEncodeError as error:
+        problems.append(str(error))
+        encoded = source.encode("utf-8", errors="replace")
+        source = encoded.decode("utf-8")
+    if problems:
         logger.warning(
             "source file %s could not be decoded (%s); undecodable bytes replaced",
             path,
-            error,
+            "; ".join(problems),
         )
-        source = source_bytes.decode("utf-8", errors="replace")
-    return source, source.encode("utf-8")
+    return source, encoded

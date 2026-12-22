@@ -571,3 +571,37 @@ class TestSourceEncoding:
             assert "\ufffd" in source_file.source
             assert "could not be decoded" in caplog.text
             caplog.clear()
+
+    def test_declared_encoding_is_kept_when_one_byte_is_undecodable(self, caplog):
+        content = (
+            b"# -*- coding: cp1252 -*-\n"
+            b"# caf\xe9 \x81\n"
+            b'class Invoice:\n    """caf\xe9"""\n'
+        )
+        with caplog.at_level("WARNING"):
+            source_file, classes = _parse_bytes(content)
+        assert "Invoice" in classes
+        assert source_file.source.count("café") == 2
+        assert source_file.source.count("\ufffd") == 1
+        assert "could not be decoded" in caplog.text
+
+    def test_encoding_that_is_not_ascii_compatible_is_not_used(self, caplog):
+        content = b'# coding: utf-16\nclass Invoice:\n    x = "\xe9"\n'
+        with caplog.at_level("WARNING"):
+            source_file, classes = _parse_bytes(content)
+        assert "Invoice" in classes
+        assert source_file.source.startswith("# coding: utf-16\n")
+        assert "could not be decoded" in caplog.text
+
+    def test_decoded_surrogates_do_not_raise(self, caplog):
+        for encoding in ("unicode_escape", "raw_unicode_escape"):
+            content = (
+                f"# coding: {encoding}\n".encode()
+                + b'class Invoice:\n    x = "\\ud800 caf\xe9"\n'
+            )
+            with caplog.at_level("WARNING"):
+                source_file, classes = _parse_bytes(content)
+            assert "Invoice" in classes
+            source_file.source.encode("utf-8")
+            assert "could not be decoded" in caplog.text
+            caplog.clear()
