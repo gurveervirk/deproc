@@ -5,6 +5,7 @@ import tempfile as tf
 from deproc.core.context import Context
 from deproc.plugins.python.parser import PythonSourceParser
 from deproc.plugins.python.parser.models import (
+    PythonClass,
     PythonConstant,
     SimpleBinding,
     VariableDeclaration,
@@ -501,3 +502,72 @@ class TestImportExtraction:
             ".",
         ]
         assert statements[-1].wildcard is True
+
+
+def _write_bytes(content: bytes) -> str:
+    with tf.NamedTemporaryFile(delete=False, mode="wb", suffix=".py") as tmp:
+        tmp.write(content)
+        return tmp.name
+
+
+def _parse_bytes(content: bytes):
+    ctx = Context()
+    source_file = parser.parse_file(_write_bytes(content), ctx)
+    classes = {
+        e.name: e for e in ctx.entity_registry.values() if isinstance(e, PythonClass)
+    }
+    return source_file, classes
+
+
+def _range_text(source: str, source_range) -> str:
+    line = source.encode("utf-8").split(b"\n")[source_range.lineno - 1]
+    return line[source_range.col_offset : source_range.end_col_offset].decode("utf-8")
+
+
+class TestSourceEncoding:
+    """Test decoding of source files that are not plain UTF-8."""
+
+    CODE = (
+        "# -*- coding: {encoding} -*-\n"
+        "class Invoice:\n"
+        '    """{doc}"""\n'
+        "\n"
+        "\n"
+        "class Parcel:\n"
+        "    pass\n"
+    )
+
+    def test_declared_encoding_is_used(self):
+        text = self.CODE.format(encoding="big5", doc="發票")
+        source_file, classes = _parse_bytes(text.encode("big5"))
+        assert source_file.source == text
+        assert set(classes) == {"Invoice", "Parcel"}
+        docstring_range = classes["Invoice"].docstring_range
+        assert _range_text(source_file.source, docstring_range) == '"""發票"""'
+
+    def test_declared_single_byte_encoding_is_used(self):
+        text = self.CODE.format(encoding="latin-1", doc="café")
+        source_file, classes = _parse_bytes(text.encode("latin-1"))
+        assert source_file.source == text
+        assert set(classes) == {"Invoice", "Parcel"}
+
+    def test_valid_utf8_is_read_as_before(self):
+        text = self.CODE.format(encoding="latin-1", doc="café")
+        source_file, _ = _parse_bytes(text.encode("utf-8"))
+        assert source_file.source == text
+
+    def test_utf8_bom_is_kept_as_before(self):
+        text = self.CODE.format(encoding="utf-8", doc="café")
+        source_file, classes = _parse_bytes(b"\xef\xbb\xbf" + text.encode("utf-8"))
+        assert source_file.source == "\ufeff" + text
+        assert set(classes) == {"Invoice", "Parcel"}
+
+    def test_undecodable_source_is_parsed_with_replacement(self, caplog):
+        for header in (b"# acme\n", b"# -*- coding: acme-unknown -*-\n"):
+            content = header + b"# caf\xe9\nclass Invoice:\n    pass\n"
+            with caplog.at_level("WARNING"):
+                source_file, classes = _parse_bytes(content)
+            assert "Invoice" in classes
+            assert "\ufffd" in source_file.source
+            assert "could not be decoded" in caplog.text
+            caplog.clear()
