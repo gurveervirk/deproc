@@ -617,3 +617,36 @@ class TestSourceEncoding:
             assert source_file.source.startswith(f"# coding: {encoding}\n")
             assert "could not be decoded" in caplog.text
             caplog.clear()
+
+    def test_declaration_line_with_non_utf8_bytes(self):
+        content = (
+            b"# -*- coding: latin-1 -*- (c) Jos\xe9\n"
+            b'class Invoice:\n    """caf\xe9"""\n'
+        )
+        source_file, classes = _parse_bytes(content)
+        assert source_file.source == content.decode("latin-1")
+        assert "Invoice" in classes
+
+    def test_declaration_in_a_file_with_cr_line_endings(self):
+        content = b'# coding: cp1252\rclass Invoice:\r    """caf\xe9"""\r'
+        source_file, _ = _parse_bytes(content)
+        assert source_file.source == content.decode("cp1252")
+
+    def test_codecs_that_change_ascii_are_not_used(self, caplog):
+        for encoding, body in (
+            ("unicode_escape", b"x = '\\n\xe9'\n"),
+            ("raw_unicode_escape", b"x = '\\u0041\xe9'\n"),
+            ("utf-7", b"x = a + b  # \xe9\n"),
+            ("hz", b"x = '~{'  # \xe9\n"),
+        ):
+            content = (
+                f"# coding: {encoding}\n".encode() + b"class Invoice:\n    " + body
+            )
+            with caplog.at_level("WARNING"):
+                source_file, classes = _parse_bytes(content)
+            assert "Invoice" in classes
+            assert source_file.source.count("\n") == content.count(b"\n")
+            ascii_text = content.decode("ascii", errors="replace")
+            assert source_file.source == ascii_text
+            assert "could not be decoded" in caplog.text
+            caplog.clear()
