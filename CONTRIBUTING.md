@@ -4,7 +4,7 @@ deproc is the language-neutral source analysis core and its language plugins. [d
 
 ## Development environment
 
-Python 3.12 or newer and [uv](https://docs.astral.sh/uv/) are required. CI runs the tests on Python 3.12 and 3.13.
+Python 3.12 or newer and [uv](https://docs.astral.sh/uv/) are required. CI runs the tests on Python 3.12, 3.13, 3.14 and 3.15.
 
 ```bash
 git clone https://github.com/gurveervirk/deproc
