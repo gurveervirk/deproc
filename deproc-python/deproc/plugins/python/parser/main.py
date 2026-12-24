@@ -848,7 +848,7 @@ def _decode_source(source_bytes: bytes, path: str) -> tuple[str, bytes]:
     problems: list[str] = []
     try:
         encoding = _declared_encoding(source_bytes)
-    except SyntaxError as error:
+    except (SyntaxError, LookupError, UnicodeError) as error:
         encoding = "utf-8"
         problems.append(str(error))
     if not _is_ascii_compatible(encoding):

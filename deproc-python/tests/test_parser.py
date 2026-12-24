@@ -1,7 +1,9 @@
 """Tests for Python parser."""
 
 import tempfile as tf
+from types import SimpleNamespace
 
+import pytest
 from deproc.core.context import Context
 from deproc.plugins.python.parser import PythonSourceParser
 from deproc.plugins.python.parser.models import (
@@ -650,3 +652,24 @@ class TestSourceEncoding:
             assert source_file.source == ascii_text
             assert "could not be decoded" in caplog.text
             caplog.clear()
+
+    @pytest.mark.parametrize(
+        "error",
+        [LookupError("'hex' is not a text encoding"), UnicodeError("undefined")],
+    )
+    def test_encoding_detection_errors_fall_back_to_utf8(
+        self, monkeypatch, caplog, error
+    ):
+        def detect_encoding(readline):
+            raise error
+
+        monkeypatch.setattr(
+            "deproc.plugins.python.parser.main.tokenize",
+            SimpleNamespace(detect_encoding=detect_encoding),
+        )
+        content = b'# coding: hex\nclass Invoice:\n    x = "caf\xe9"\n'
+        with caplog.at_level("WARNING"):
+            source_file, classes = _parse_bytes(content)
+        assert "Invoice" in classes
+        assert source_file.source == content.decode("utf-8", errors="replace")
+        assert "could not be decoded" in caplog.text
