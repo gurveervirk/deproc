@@ -42,5 +42,6 @@ if venv:
   directory of a virtual environment, or `None`.
 - `list_installed_packages(site_packages_path)` reads each `*.dist-info` entry
   and returns `PackageInfo` objects with `name`, `version`, `install_path`,
-  `top_level_modules`, `editable_origin` (for an editable install, the path
-  recorded in its `.pth` file, otherwise `None`) and `mtime`.
+  `top_level_modules` (from `top_level.txt`, or else from the `RECORD` entries
+  of a non-editable install), `editable_origin` (for an editable install, the
+  path recorded in its `.pth` file, otherwise `None`) and `mtime`.
