@@ -5,6 +5,7 @@ import tempfile as tf
 from deproc.core.context import Context
 from deproc.plugins.python.parser import PythonSourceParser
 from deproc.plugins.python.parser.models import (
+    PythonClass,
     PythonConstant,
     SimpleBinding,
     VariableDeclaration,
@@ -501,3 +502,151 @@ class TestImportExtraction:
             ".",
         ]
         assert statements[-1].wildcard is True
+
+
+def _write_bytes(content: bytes) -> str:
+    with tf.NamedTemporaryFile(delete=False, mode="wb", suffix=".py") as tmp:
+        tmp.write(content)
+        return tmp.name
+
+
+def _parse_bytes(content: bytes):
+    ctx = Context()
+    source_file = parser.parse_file(_write_bytes(content), ctx)
+    classes = {
+        e.name: e for e in ctx.entity_registry.values() if isinstance(e, PythonClass)
+    }
+    return source_file, classes
+
+
+def _range_text(source: str, source_range) -> str:
+    line = source.encode("utf-8").split(b"\n")[source_range.lineno - 1]
+    return line[source_range.col_offset : source_range.end_col_offset].decode("utf-8")
+
+
+class TestSourceEncoding:
+    """Test decoding of source files that are not plain UTF-8."""
+
+    CODE = (
+        "# -*- coding: {encoding} -*-\n"
+        "class Invoice:\n"
+        '    """{doc}"""\n'
+        "\n"
+        "\n"
+        "class Parcel:\n"
+        "    pass\n"
+    )
+
+    def test_declared_encoding_is_used(self):
+        text = self.CODE.format(encoding="big5", doc="發票")
+        source_file, classes = _parse_bytes(text.encode("big5"))
+        assert source_file.source == text
+        assert set(classes) == {"Invoice", "Parcel"}
+        docstring_range = classes["Invoice"].docstring_range
+        assert _range_text(source_file.source, docstring_range) == '"""發票"""'
+
+    def test_declared_single_byte_encoding_is_used(self):
+        text = self.CODE.format(encoding="latin-1", doc="café")
+        source_file, classes = _parse_bytes(text.encode("latin-1"))
+        assert source_file.source == text
+        assert set(classes) == {"Invoice", "Parcel"}
+
+    def test_valid_utf8_is_read_as_before(self):
+        text = self.CODE.format(encoding="latin-1", doc="café")
+        source_file, _ = _parse_bytes(text.encode("utf-8"))
+        assert source_file.source == text
+
+    def test_utf8_bom_is_kept_as_before(self):
+        text = self.CODE.format(encoding="utf-8", doc="café")
+        source_file, classes = _parse_bytes(b"\xef\xbb\xbf" + text.encode("utf-8"))
+        assert source_file.source == "\ufeff" + text
+        assert set(classes) == {"Invoice", "Parcel"}
+
+    def test_undecodable_source_is_parsed_with_replacement(self, caplog):
+        for header in (b"# acme\n", b"# -*- coding: acme-unknown -*-\n"):
+            content = header + b"# caf\xe9\nclass Invoice:\n    pass\n"
+            with caplog.at_level("WARNING"):
+                source_file, classes = _parse_bytes(content)
+            assert "Invoice" in classes
+            assert "\ufffd" in source_file.source
+            assert "could not be decoded" in caplog.text
+            caplog.clear()
+
+    def test_declared_encoding_is_kept_when_one_byte_is_undecodable(self, caplog):
+        content = (
+            b"# -*- coding: cp1252 -*-\n"
+            b"# caf\xe9 \x81\n"
+            b'class Invoice:\n    """caf\xe9"""\n'
+        )
+        with caplog.at_level("WARNING"):
+            source_file, classes = _parse_bytes(content)
+        assert "Invoice" in classes
+        assert source_file.source.count("café") == 2
+        assert source_file.source.count("\ufffd") == 1
+        assert "could not be decoded" in caplog.text
+
+    def test_encoding_that_is_not_ascii_compatible_is_not_used(self, caplog):
+        content = b'# coding: utf-16\nclass Invoice:\n    x = "\xe9"\n'
+        with caplog.at_level("WARNING"):
+            source_file, classes = _parse_bytes(content)
+        assert "Invoice" in classes
+        assert source_file.source.startswith("# coding: utf-16\n")
+        assert "could not be decoded" in caplog.text
+
+    def test_decoded_surrogates_do_not_raise(self, caplog):
+        for encoding in ("unicode_escape", "raw_unicode_escape"):
+            content = (
+                f"# coding: {encoding}\n".encode()
+                + b'class Invoice:\n    x = "\\ud800 caf\xe9"\n'
+            )
+            with caplog.at_level("WARNING"):
+                source_file, classes = _parse_bytes(content)
+            assert "Invoice" in classes
+            source_file.source.encode("utf-8")
+            assert "could not be decoded" in caplog.text
+            caplog.clear()
+
+    def test_declaration_naming_a_codec_that_is_not_a_text_encoding(self, caplog):
+        for encoding in ("hex", "rot13", "base64", "zlib", "undefined", "idna"):
+            content = (
+                f"# coding: {encoding}\n".encode() + b'class Invoice:\n    x = "\xe9"\n'
+            )
+            with caplog.at_level("WARNING"):
+                source_file, classes = _parse_bytes(content)
+            assert "Invoice" in classes
+            assert source_file.source.startswith(f"# coding: {encoding}\n")
+            assert "could not be decoded" in caplog.text
+            caplog.clear()
+
+    def test_declaration_line_with_non_utf8_bytes(self):
+        content = (
+            b"# -*- coding: latin-1 -*- (c) Jos\xe9\n"
+            b'class Invoice:\n    """caf\xe9"""\n'
+        )
+        source_file, classes = _parse_bytes(content)
+        assert source_file.source == content.decode("latin-1")
+        assert "Invoice" in classes
+
+    def test_declaration_in_a_file_with_cr_line_endings(self):
+        content = b'# coding: cp1252\rclass Invoice:\r    """caf\xe9"""\r'
+        source_file, _ = _parse_bytes(content)
+        assert source_file.source == content.decode("cp1252")
+
+    def test_codecs_that_change_ascii_are_not_used(self, caplog):
+        for encoding, body in (
+            ("unicode_escape", b"x = '\\n\xe9'\n"),
+            ("raw_unicode_escape", b"x = '\\u0041\xe9'\n"),
+            ("utf-7", b"x = a + b  # \xe9\n"),
+            ("hz", b"x = '~{'  # \xe9\n"),
+        ):
+            content = (
+                f"# coding: {encoding}\n".encode() + b"class Invoice:\n    " + body
+            )
+            with caplog.at_level("WARNING"):
+                source_file, classes = _parse_bytes(content)
+            assert "Invoice" in classes
+            assert source_file.source.count("\n") == content.count(b"\n")
+            ascii_text = content.decode("ascii", errors="replace")
+            assert source_file.source == ascii_text
+            assert "could not be decoded" in caplog.text
+            caplog.clear()

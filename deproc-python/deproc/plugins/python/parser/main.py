@@ -1,4 +1,10 @@
+import codecs
+import io
+import logging
 import os
+import re
+import tokenize
+import warnings
 
 from deproc.core.context import Context
 from deproc.core.interfaces import SourceParser
@@ -30,6 +36,10 @@ from .utils.tree_sitter_python import (
     get_python_parser,
     node_text,
 )
+
+logger = logging.getLogger(__name__)
+
+_ASCII_PROBE = bytes(range(128)) + b"\\n\\u0041+-~{}"
 
 
 class PythonSourceParser(SourceParser):
@@ -80,6 +90,7 @@ class PythonSourceParser(SourceParser):
 
         with open(path, "rb") as f:
             source_bytes = f.read()
+        source, source_bytes = _decode_source(source_bytes, path)
         tree = self._parser.parse(source_bytes)
         root_node = tree.root_node
 
@@ -93,7 +104,7 @@ class PythonSourceParser(SourceParser):
             path=relative_path,
             source_root_id=context.source_root_id,
             docstring_range=docstring_range,
-            source=source_bytes.decode("utf-8"),
+            source=source,
         )
 
         self._current_source_file_id = source_file.id
@@ -821,3 +832,61 @@ class PythonSourceParser(SourceParser):
                     result_ids.append(blk.id)
 
         return result_ids
+
+
+def _decode_source(source_bytes: bytes, path: str) -> tuple[str, bytes]:
+    """Return the source text and its UTF-8 bytes.
+
+    UTF-8 files are read unchanged. Otherwise the PEP 263 encoding declaration
+    is used when it names an ASCII-compatible text codec, and bytes that
+    cannot be decoded are replaced.
+    """
+    try:
+        return source_bytes.decode("utf-8"), source_bytes
+    except UnicodeDecodeError:
+        pass
+    problems: list[str] = []
+    try:
+        encoding = _declared_encoding(source_bytes)
+    except SyntaxError as error:
+        encoding = "utf-8"
+        problems.append(str(error))
+    if not _is_ascii_compatible(encoding):
+        problems.append(f"{encoding} is not an ASCII-compatible text encoding")
+        encoding = "utf-8"
+    try:
+        source = source_bytes.decode(encoding)
+    except UnicodeError as error:
+        problems.append(str(error))
+        try:
+            source = source_bytes.decode(encoding, errors="replace")
+        except UnicodeError:
+            source = source_bytes.decode("utf-8", errors="replace")
+    if problems:
+        logger.warning(
+            "source file %s could not be decoded (%s); undecodable bytes replaced",
+            path,
+            "; ".join(problems),
+        )
+    return source, source.encode("utf-8")
+
+
+def _declared_encoding(source_bytes: bytes) -> str:
+    try:
+        encoding, _ = tokenize.detect_encoding(io.BytesIO(source_bytes).readline)
+    except SyntaxError:
+        if source_bytes.startswith(codecs.BOM_UTF8):
+            raise
+        head = b"".join(source_bytes.splitlines(keepends=True)[:2])
+        masked = re.sub(rb"[\x80-\xff]", b"?", head)
+        encoding, _ = tokenize.detect_encoding(io.BytesIO(masked).readline)
+    return encoding
+
+
+def _is_ascii_compatible(encoding: str) -> bool:
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            return _ASCII_PROBE.decode(encoding) == _ASCII_PROBE.decode("ascii")
+    except (LookupError, UnicodeError):
+        return False
