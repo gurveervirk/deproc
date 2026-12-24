@@ -89,9 +89,14 @@ class PythonSourceParser(SourceParser):
             raise ValueError(f"Unsupported file extension for Python parser: {path}")
 
         with open(path, "rb") as f:
-            source_bytes = f.read()
-        source, source_bytes = _decode_source(source_bytes, path)
-        tree = self._parser.parse(source_bytes)
+            source, problems = decode_source(f.read())
+        if problems:
+            logger.warning(
+                "source file %s could not be decoded (%s); undecodable bytes replaced",
+                path,
+                "; ".join(problems),
+            )
+        tree = self._parser.parse(source.encode("utf-8"))
         root_node = tree.root_node
 
         docstring_range = extract_docstring_range(root_node)
@@ -834,15 +839,16 @@ class PythonSourceParser(SourceParser):
         return result_ids
 
 
-def _decode_source(source_bytes: bytes, path: str) -> tuple[str, bytes]:
-    """Return the source text and its UTF-8 bytes.
+def decode_source(source_bytes: bytes) -> tuple[str, list[str]]:
+    """Return the text of a Python source file and any decoding problems.
 
     UTF-8 files are read unchanged. Otherwise the PEP 263 encoding declaration
     is used when it names an ASCII-compatible text codec, and bytes that
-    cannot be decoded are replaced.
+    cannot be decoded are replaced; each fallback or replacement is described
+    in the returned problems.
     """
     try:
-        return source_bytes.decode("utf-8"), source_bytes
+        return source_bytes.decode("utf-8"), []
     except UnicodeDecodeError:
         pass
     problems: list[str] = []
@@ -862,13 +868,7 @@ def _decode_source(source_bytes: bytes, path: str) -> tuple[str, bytes]:
             source = source_bytes.decode(encoding, errors="replace")
         except UnicodeError:
             source = source_bytes.decode("utf-8", errors="replace")
-    if problems:
-        logger.warning(
-            "source file %s could not be decoded (%s); undecodable bytes replaced",
-            path,
-            "; ".join(problems),
-        )
-    return source, source.encode("utf-8")
+    return source, problems
 
 
 def _declared_encoding(source_bytes: bytes) -> str:

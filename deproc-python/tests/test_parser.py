@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 from deproc.core.context import Context
-from deproc.plugins.python.parser import PythonSourceParser
+from deproc.plugins.python.parser import PythonSourceParser, decode_source
 from deproc.plugins.python.parser.models import (
     PythonClass,
     PythonConstant,
@@ -673,3 +673,20 @@ class TestSourceEncoding:
         assert "Invoice" in classes
         assert source_file.source == content.decode("utf-8", errors="replace")
         assert "could not be decoded" in caplog.text
+
+    @pytest.mark.parametrize(
+        ("content", "text", "has_problems"),
+        [
+            ("caf\u00e9\n".encode(), "caf\u00e9\n", False),
+            (
+                "# -*- coding: big5 -*-\nx = '\u767c\u7968'\n".encode("big5"),
+                "# -*- coding: big5 -*-\nx = '\u767c\u7968'\n",
+                False,
+            ),
+            (b"x = '\xff'\n", "x = '\ufffd'\n", True),
+        ],
+    )
+    def test_decode_source(self, content, text, has_problems):
+        decoded, problems = decode_source(content)
+        assert decoded == text
+        assert bool(problems) is has_problems
