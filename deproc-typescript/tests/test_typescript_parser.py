@@ -1,0 +1,490 @@
+import pytest
+from deproc.core.context import Context
+from deproc.core.runtime.registries.entity.utils import entity_fqn
+from deproc.plugins.typescript import TypeScriptSourceParser
+from deproc.plugins.typescript.parser.models import (
+    TsClass,
+    TsEnum,
+    TsEnumMember,
+    TsExport,
+    TsFunction,
+    TsImport,
+    TsInterface,
+    TsModule,
+    TsNamespace,
+    TsProperty,
+    TsTypeAlias,
+    TsVariable,
+)
+
+parser = TypeScriptSourceParser()
+
+
+def _parse(tmp_path, relative_path, content, source_root_id=None):
+    path = tmp_path / relative_path
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if isinstance(content, str):
+        content = content.encode()
+    path.write_bytes(content)
+    ctx = Context(base_path=str(tmp_path))
+    ctx.source_root_id = source_root_id
+    module = parser.parse_file(str(path), ctx)
+    return module, ctx
+
+
+def _of(ctx, cls):
+    return [e for e in ctx.entity_registry.values() if type(e) is cls]
+
+
+def _by_fqn(ctx, cls):
+    return {entity_fqn(e): e for e in _of(ctx, cls)}
+
+
+class TestModules:
+    @pytest.mark.parametrize(
+        ("relative_path", "fqn", "dialect", "is_declaration"),
+        [
+            ("src/billing/invoice.ts", "src/billing/invoice", "ts", False),
+            ("src/billing/index.ts", "src/billing", "ts", False),
+            ("index.ts", "index", "ts", False),
+            ("src/invoice.service.ts", "src/invoice.service", "ts", False),
+            ("types/acme.d.ts", "types/acme", "ts", True),
+            ("types/acme.d.mts", "types/acme", "ts", True),
+            ("src/App.tsx", "src/App", "tsx", False),
+            ("lib/util.js", "lib/util", "js", False),
+            ("lib/util.mjs", "lib/util", "js", False),
+            ("lib/util.cjs", "lib/util", "js", False),
+            ("lib/View.jsx", "lib/View", "jsx", False),
+            ("@acme/billing/dist/index.d.ts", "@acme/billing/dist", "ts", True),
+        ],
+    )
+    def test_module_identity(
+        self, tmp_path, relative_path, fqn, dialect, is_declaration
+    ):
+        module, _ = _parse(tmp_path, relative_path, "export const a = 1;\n")
+        assert isinstance(module, TsModule)
+        assert module.fqn == fqn
+        assert module.path == relative_path
+        assert module.dialect == dialect
+        assert module.is_declaration_file is is_declaration
+
+    @pytest.mark.parametrize(
+        ("relative_path", "content", "kind"),
+        [
+            ("a.ts", "export const a = 1;\n", "esm"),
+            ("a.ts", 'import "./polyfill";\n', "esm"),
+            ("a.ts", "const a = 1;\n", "script"),
+            ("a.d.ts", 'declare module "acme" { export const a: number; }\n', "script"),
+            ("a.ts", 'import fs = require("fs");\n', "cjs"),
+            ("a.ts", "const a = 1;\nexport = a;\n", "cjs"),
+            ("a.js", 'const fs = require("fs");\n', "cjs"),
+            ("a.js", "module.exports = {};\n", "cjs"),
+            ("a.js", "exports.f = 1;\n", "cjs"),
+            ("a.mjs", "const a = 1;\n", "esm"),
+            ("a.mts", "const a = 1;\n", "esm"),
+            ("a.cjs", "const a = 1;\n", "cjs"),
+            ("a.cts", "const a = 1;\n", "cjs"),
+        ],
+    )
+    def test_module_kind(self, tmp_path, relative_path, content, kind):
+        module, _ = _parse(tmp_path, relative_path, content)
+        assert module.module_kind == kind
+
+    def test_unsupported_extension(self, tmp_path):
+        path = tmp_path / "a.py"
+        path.write_text("x = 1\n")
+        with pytest.raises(ValueError):
+            parser.parse_file(str(path), Context(base_path=str(tmp_path)))
+
+    def test_invalid_utf8_is_replaced(self, tmp_path):
+        module, ctx = _parse(tmp_path, "a.ts", b'export const caf = "caf\xe9";\n')
+        assert "caf\ufffd" in module.source
+        assert "a.caf" in _by_fqn(ctx, TsVariable)
+
+    def test_ids_are_deterministic_and_root_scoped(self, tmp_path):
+        content = "export class A { m() {} }\n"
+        first, first_ctx = _parse(tmp_path, "a.ts", content)
+        second, second_ctx = _parse(tmp_path, "a.ts", content)
+        other, _ = _parse(tmp_path, "a.ts", content, source_root_id="root-b")
+        assert first.id == second.id
+        assert {e.id for e in first_ctx.entity_registry.values()} == {
+            e.id for e in second_ctx.entity_registry.values()
+        }
+        assert other.id != first.id
+
+
+class TestDeclarations:
+    def test_class(self, tmp_path):
+        content = (
+            "/** Invoice docs */\n"
+            "@sealed\n"
+            "export class Invoice<T, U> extends Base<T> implements Payable, acme.Printable {\n"
+            '  private readonly id: string = "x";\n'
+            "  static count = 0;\n"
+            "  #secret = 1;\n"
+            "  tag?: string;\n"
+            "  constructor(public amount: number, readonly currency: string, plain: number) { super(); }\n"
+            "  /** total docs */\n"
+            "  total(rate?: number): number { return 1; }\n"
+            '  get label(): string { return ""; }\n'
+            "  set label(value: string) {}\n"
+            "  static async *items() {}\n"
+            "}\n"
+        )
+        module, ctx = _parse(tmp_path, "src/invoice.ts", content)
+        cls = _by_fqn(ctx, TsClass)["src/invoice.Invoice"]
+        assert cls.name == "Invoice"
+        assert cls.parent_id == module.id
+        assert cls.extends == "Base"
+        assert cls.implements == ["Payable", "acme.Printable"]
+        assert cls.type_parameters == ["T", "U"]
+        assert [a.name for a in cls.annotations] == ["sealed"]
+        assert cls.docstring_range is not None
+        assert cls.docstring_range.lineno == 1
+        assert module.type_ids == [cls.id]
+
+        props = _by_fqn(ctx, TsProperty)
+        assert set(props) == {
+            "src/invoice.Invoice.id",
+            "src/invoice.Invoice.count",
+            "src/invoice.Invoice.#secret",
+            "src/invoice.Invoice.tag",
+            "src/invoice.Invoice.amount",
+            "src/invoice.Invoice.currency",
+        }
+        assert props["src/invoice.Invoice.id"].visibility == "private"
+        assert props["src/invoice.Invoice.id"].is_readonly
+        assert props["src/invoice.Invoice.count"].is_static
+        assert props["src/invoice.Invoice.#secret"].visibility == "private"
+        assert props["src/invoice.Invoice.tag"].is_optional
+        assert props["src/invoice.Invoice.amount"].visibility == "public"
+        assert props["src/invoice.Invoice.currency"].is_readonly
+        assert sorted(cls.property_ids) == sorted(p.id for p in props.values())
+
+        methods = [e for e in _of(ctx, TsFunction) if e.parent_id == cls.id]
+        by_type = {}
+        for m in methods:
+            by_type.setdefault(m.type, []).append(m.name)
+        assert by_type == {
+            "CONSTRUCTOR": ["constructor"],
+            "METHOD": ["total", "items"],
+            "GETTER": ["label"],
+            "SETTER": ["label"],
+        }
+        total = next(m for m in methods if m.name == "total")
+        assert total.fqn == "src/invoice.Invoice.total"
+        assert total.docstring_range is not None
+        assert total.signature is not None
+        assert total.signature.return_type_range is not None
+        items = next(m for m in methods if m.name == "items")
+        assert items.is_static and items.is_async and items.is_generator
+
+    def test_abstract_class_and_members(self, tmp_path):
+        content = (
+            "export abstract class Shape {\n"
+            "  abstract area(): number;\n"
+            "  abstract readonly sides: number;\n"
+            "}\n"
+        )
+        _, ctx = _parse(tmp_path, "shape.ts", content)
+        cls = _by_fqn(ctx, TsClass)["shape.Shape"]
+        assert cls.is_abstract
+        area = _by_fqn(ctx, TsFunction)["shape.Shape.area"]
+        assert area.is_abstract
+        sides = _by_fqn(ctx, TsProperty)["shape.Shape.sides"]
+        assert sides.is_abstract and sides.is_readonly
+
+    def test_javascript_class(self, tmp_path):
+        content = "class A extends B { #p = 1; static s = 2; m() {} }\n"
+        _, ctx = _parse(tmp_path, "a.js", content)
+        cls = _by_fqn(ctx, TsClass)["a.A"]
+        assert cls.extends == "B"
+        assert set(_by_fqn(ctx, TsProperty)) == {"a.A.#p", "a.A.s"}
+        assert set(_by_fqn(ctx, TsFunction)) == {"a.A.m"}
+
+    def test_interface(self, tmp_path):
+        content = (
+            "export interface Shape<T> extends Base<number>, acme.Named {\n"
+            "  area(): number;\n"
+            "  readonly name?: string;\n"
+            "}\n"
+        )
+        _, ctx = _parse(tmp_path, "shape.ts", content)
+        iface = _by_fqn(ctx, TsInterface)["shape.Shape"]
+        assert iface.extends == ["Base", "acme.Named"]
+        assert iface.type_parameters == ["T"]
+        assert set(_by_fqn(ctx, TsFunction)) == {"shape.Shape.area"}
+        name = _by_fqn(ctx, TsProperty)["shape.Shape.name"]
+        assert name.is_optional and name.is_readonly
+
+    def test_enum(self, tmp_path):
+        content = "export enum Color { Red = 1, Blue }\nexport const enum Flag { A }\n"
+        _, ctx = _parse(tmp_path, "color.ts", content)
+        enums = _by_fqn(ctx, TsEnum)
+        assert not enums["color.Color"].is_const
+        assert enums["color.Flag"].is_const
+        members = _by_fqn(ctx, TsEnumMember)
+        assert set(members) == {"color.Color.Red", "color.Color.Blue", "color.Flag.A"}
+        assert members["color.Color.Red"].value_range is not None
+        assert members["color.Color.Blue"].value_range is None
+        assert enums["color.Color"].member_ids == [
+            members["color.Color.Red"].id,
+            members["color.Color.Blue"].id,
+        ]
+
+    def test_type_alias(self, tmp_path):
+        _, ctx = _parse(tmp_path, "pair.ts", "export type Pair<A> = [A, A];\n")
+        alias = _by_fqn(ctx, TsTypeAlias)["pair.Pair"]
+        assert alias.type_parameters == ["A"]
+        assert alias.value_range is not None
+
+    def test_namespaces(self, tmp_path):
+        content = (
+            "export namespace Acme.Billing { export const tag = 1; export function f() {} }\n"
+            'declare module "acme-legacy" { export function legacy(): void; }\n'
+        )
+        module, ctx = _parse(tmp_path, "ns.d.ts", content)
+        spaces = _by_fqn(ctx, TsNamespace)
+        assert set(spaces) == {"ns.Acme", "ns.Acme.Billing", "acme-legacy"}
+        assert spaces["ns.Acme.Billing"].parent_id == spaces["ns.Acme"].id
+        assert spaces["ns.Acme"].inner_type_ids == [spaces["ns.Acme.Billing"].id]
+        assert spaces["acme-legacy"].is_ambient_module
+        assert spaces["acme-legacy"].parent_id == module.id
+        assert "ns.Acme.Billing.tag" in _by_fqn(ctx, TsVariable)
+        functions = {f.fqn: f for f in _of(ctx, TsFunction)}
+        assert (
+            functions["ns.Acme.Billing.f"].id in spaces["ns.Acme.Billing"].function_ids
+        )
+        assert not functions["acme-legacy.legacy"].has_body
+
+    def test_function_overloads_and_default(self, tmp_path):
+        content = (
+            "export function sum(a: number, b: number): number;\n"
+            "export function sum(a: any, b: any) { return a + b; }\n"
+            "export default function () {}\n"
+            "export async function* gen() {}\n"
+        )
+        module, ctx = _parse(tmp_path, "sum.ts", content)
+        sums = [f for f in _of(ctx, TsFunction) if f.fqn == "sum.sum"]
+        assert sorted(f.has_body for f in sums) == [False, True]
+        assert {f.fqn for f in _of(ctx, TsFunction)} == {
+            "sum.sum",
+            "sum.default",
+            "sum.gen",
+        }
+        gen = next(f for f in _of(ctx, TsFunction) if f.fqn == "sum.gen")
+        assert gen.is_async and gen.is_generator
+        assert len(module.function_ids) == 4
+
+    def test_variables_and_ambient_declarations(self, tmp_path):
+        content = (
+            "let x = 1, y: string;\n"
+            "const { a, b: c } = obj;\n"
+            "var [first, ...rest] = list;\n"
+            "declare const k: number;\n"
+            "declare function f(): void;\n"
+        )
+        module, ctx = _parse(tmp_path, "vars.ts", content)
+        variables = _by_fqn(ctx, TsVariable)
+        assert set(variables) == {
+            "vars.x",
+            "vars.y",
+            "vars.a",
+            "vars.c",
+            "vars.first",
+            "vars.rest",
+            "vars.k",
+        }
+        assert variables["vars.x"].modifiers == ["let"]
+        assert variables["vars.x"].value_range is not None
+        assert variables["vars.y"].type_annotation is not None
+        assert variables["vars.k"].is_ambient
+        assert variables["vars.first"].modifiers == ["var"]
+        assert _by_fqn(ctx, TsFunction)["vars.f"].is_ambient
+        assert len(module.variable_ids) == 7
+
+
+class TestImports:
+    def test_import_forms(self, tmp_path):
+        content = (
+            'import def, { a as b, type C } from "./d";\n'
+            'import * as all from "./e";\n'
+            'import type { T } from "./f";\n'
+            'import "./side-effect";\n'
+            'import fs = require("fs");\n'
+        )
+        module, ctx = _parse(tmp_path, "src/a.ts", content)
+        imports = [
+            (
+                i.import_kind,
+                i.specifier,
+                i.imported_name,
+                i.local_name,
+                i.is_type_only,
+                i.fqn,
+            )
+            for i in _of(ctx, TsImport)
+        ]
+        assert sorted(imports, key=str) == sorted(
+            [
+                ("default", "./d", "default", "def", False, "src/a.def"),
+                ("named", "./d", "a", "b", False, "src/a.b"),
+                ("named", "./d", "C", "C", True, "src/a.C"),
+                ("namespace", "./e", None, "all", False, "src/a.all"),
+                ("named", "./f", "T", "T", True, "src/a.T"),
+                ("side_effect", "./side-effect", None, None, False, None),
+                ("import_equals", "fs", None, "fs", False, "src/a.fs"),
+            ],
+            key=str,
+        )
+        assert len(module.import_stmt_ids) == 7
+
+    def test_commonjs_require(self, tmp_path):
+        content = (
+            'const fs = require("fs");\n'
+            'const { a, b: c } = require("./x");\n'
+            'require("./polyfill");\n'
+        )
+        _, ctx = _parse(tmp_path, "a.js", content)
+        imports = sorted(
+            (i.import_kind, i.specifier, i.imported_name, i.local_name)
+            for i in _of(ctx, TsImport)
+        )
+        assert imports == sorted(
+            [
+                ("require", "fs", None, "fs"),
+                ("require", "./x", "a", "a"),
+                ("require", "./x", "b", "c"),
+                ("side_effect", "./polyfill", None, None),
+            ]
+        )
+        assert not _of(ctx, TsVariable)
+
+
+class TestExports:
+    def _exports(self, ctx):
+        return sorted(
+            (
+                e.export_kind,
+                e.exported_name,
+                e.local_name,
+                e.specifier,
+                e.target_id is not None,
+                e.is_type_only,
+            )
+            for e in _of(ctx, TsExport)
+        )
+
+    def test_esm_exports(self, tmp_path):
+        content = (
+            "export class A {}\n"
+            "export default class {}\n"
+            "let x = 1, y = 2;\n"
+            "export { x as ex, y };\n"
+            "export type { y as Y };\n"
+            'export * from "./a";\n'
+            'export * as ns from "./b";\n'
+            'export { default as Thing, other } from "./c";\n'
+            "export default x;\n"
+        )
+        module, ctx = _parse(tmp_path, "m.ts", content)
+        assert self._exports(ctx) == sorted(
+            [
+                ("named", "A", "A", None, True, False),
+                ("default", "default", "default", None, True, False),
+                ("named", "ex", "x", None, False, False),
+                ("named", "y", "y", None, False, False),
+                ("named", "Y", "y", None, False, True),
+                ("star", None, None, "./a", False, False),
+                ("star_as", "ns", None, "./b", False, False),
+                ("re_export", "Thing", "default", "./c", False, False),
+                ("re_export", "other", "other", "./c", False, False),
+                ("default", "default", "x", None, False, False),
+            ]
+        )
+        assert len(module.export_ids) == 10
+        star = next(e for e in _of(ctx, TsExport) if e.export_kind == "star")
+        assert star.fqn == "m.*"
+        named = next(e for e in _of(ctx, TsExport) if e.exported_name == "ex")
+        assert named.fqn == "m.ex"
+
+    def test_export_equals_and_namespace_as(self, tmp_path):
+        content = "declare class Invoice {}\nexport = Invoice;\nexport as namespace AcmeLib;\n"
+        _, ctx = _parse(tmp_path, "lib.d.ts", content)
+        assert self._exports(ctx) == sorted(
+            [
+                ("export_equals", None, "Invoice", None, False, False),
+                ("namespace_as", "AcmeLib", None, None, False, False),
+            ]
+        )
+
+    def test_default_expression(self, tmp_path):
+        _, ctx = _parse(tmp_path, "d.ts", "export default 42;\n")
+        (export,) = _of(ctx, TsExport)
+        assert export.export_kind == "default"
+        assert export.local_name is None
+        assert export.value_range is not None
+
+    def test_commonjs_exports(self, tmp_path):
+        content = (
+            "class A {}\n"
+            "module.exports = { A, b: helper };\n"
+            "module.exports.k = 1;\n"
+            "exports.f = function () {};\n"
+        )
+        _, ctx = _parse(tmp_path, "a.js", content)
+        assert self._exports(ctx) == sorted(
+            [
+                ("cjs_default", None, None, None, False, False),
+                ("cjs_named", "A", "A", None, False, False),
+                ("cjs_named", "b", "helper", None, False, False),
+                ("cjs_named", "k", None, None, False, False),
+                ("cjs_named", "f", None, None, True, False),
+            ]
+        )
+        assert "a.f" in _by_fqn(ctx, TsFunction)
+
+
+class TestJsx:
+    @pytest.mark.parametrize("relative_path", ["App.tsx", "App.jsx"])
+    def test_jsx_components(self, tmp_path, relative_path):
+        content = "export const App = () => <div className={x}>{y}</div>;\nexport function View() { return <App/>; }\n"
+        _, ctx = _parse(tmp_path, relative_path, content)
+        assert "App.App" in _by_fqn(ctx, TsVariable)
+        assert "App.View" in _by_fqn(ctx, TsFunction)
+
+
+class TestAmbientAndDecorators:
+    def test_declare_global(self, tmp_path):
+        content = "export {};\ndeclare global { interface Window { acme: string } }\n"
+        _, ctx = _parse(tmp_path, "globals.d.ts", content)
+        spaces = _by_fqn(ctx, TsNamespace)
+        assert set(spaces) == {"globals.global"}
+        assert spaces["globals.global"].is_ambient
+        assert "globals.global.Window" in _by_fqn(ctx, TsInterface)
+
+    def test_call_decorators(self, tmp_path):
+        content = (
+            '@Component({ selector: "acme" })\n'
+            "export class View {\n"
+            "  @Input() name: string;\n"
+            "  @HostListener('click') onClick() {}\n"
+            "  @A() @B m() {}\n"
+            "}\n"
+        )
+        _, ctx = _parse(tmp_path, "view.ts", content)
+        assert [a.name for a in _by_fqn(ctx, TsClass)["view.View"].annotations] == [
+            "Component"
+        ]
+        assert [
+            a.name for a in _by_fqn(ctx, TsProperty)["view.View.name"].annotations
+        ] == ["Input"]
+        assert [
+            a.name for a in _by_fqn(ctx, TsFunction)["view.View.onClick"].annotations
+        ] == ["HostListener"]
+        assert [
+            a.name for a in _by_fqn(ctx, TsFunction)["view.View.m"].annotations
+        ] == [
+            "A",
+            "B",
+        ]

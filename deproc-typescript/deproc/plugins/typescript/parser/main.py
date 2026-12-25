@@ -1,0 +1,1053 @@
+import os
+from dataclasses import dataclass, field
+
+from deproc.core.context import Context
+from deproc.core.interfaces import SourceParser
+from deproc.core.interfaces.parser.models import Signature, SymbolID
+from tree_sitter import Node
+
+from .models import (
+    Annotation,
+    SimpleBinding,
+    SourceRange,
+    TsClass,
+    TsEnum,
+    TsEnumMember,
+    TsExport,
+    TsFunction,
+    TsImport,
+    TsInterface,
+    TsModule,
+    TsNamespace,
+    TsProperty,
+    TsTypeAlias,
+    TsVariable,
+)
+from .utils.tree_sitter_typescript import (
+    create_source_range,
+    get_parser,
+    has_token,
+    node_text,
+    string_value,
+)
+
+TYPESCRIPT_EXTENSIONS = [".ts", ".tsx", ".mts", ".cts"]
+JAVASCRIPT_EXTENSIONS = [".js", ".jsx", ".mjs", ".cjs"]
+
+_DIALECT_BY_SUFFIX = (
+    (".tsx", "tsx"),
+    (".jsx", "jsx"),
+    (".mts", "ts"),
+    (".cts", "ts"),
+    (".ts", "ts"),
+    (".mjs", "js"),
+    (".cjs", "js"),
+    (".js", "js"),
+)
+_DECLARATION_SUFFIXES = (".d.ts", ".d.mts", ".d.cts")
+_STRIPPED_SUFFIXES = (
+    *_DECLARATION_SUFFIXES,
+    *(suffix for suffix, _ in _DIALECT_BY_SUFFIX),
+)
+_ESM_SUFFIXES = (".mjs", ".mts")
+_CJS_SUFFIXES = (".cjs", ".cts")
+
+_CLASS_NODES = {"class_declaration", "abstract_class_declaration", "class"}
+_FUNCTION_NODES = {
+    "function_declaration",
+    "generator_function_declaration",
+    "function_signature",
+    "function_expression",
+    "function",
+    "generator_function",
+    "arrow_function",
+}
+_FIELD_NODES = {"public_field_definition", "field_definition"}
+_METHOD_SIGNATURE_NODES = {"abstract_method_signature", "method_signature"}
+
+
+def dialect_for_path(path: str) -> str | None:
+    lowered = path.lower()
+    for suffix, dialect in _DIALECT_BY_SUFFIX:
+        if lowered.endswith(suffix):
+            return dialect
+    return None
+
+
+def module_fqn_for_path(relative_path: str) -> str:
+    fqn = relative_path.replace("\\", "/")
+    for suffix in _STRIPPED_SUFFIXES:
+        if fqn.lower().endswith(suffix):
+            fqn = fqn[: -len(suffix)]
+            break
+    if fqn.endswith("/index"):
+        return fqn[: -len("/index")]
+    return fqn
+
+
+@dataclass
+class _Scope:
+    fqn: str
+    entity_id: SymbolID
+    types: list[SymbolID] = field(default_factory=list)
+    functions: list[SymbolID] = field(default_factory=list)
+    variables: list[SymbolID] = field(default_factory=list)
+    imports: list[SymbolID] = field(default_factory=list)
+    exports: list[SymbolID] = field(default_factory=list)
+
+
+class TypeScriptSourceParser(SourceParser):
+    def __init__(self):
+        self._context: Context | None = None
+        self._source_id: str | None = None
+        self._is_esm = False
+        self._is_cjs = False
+
+    def parse_file(self, path: str, context: Context) -> TsModule:
+        if not os.path.exists(path):
+            raise FileNotFoundError(f"File not found: {path}")
+        dialect = dialect_for_path(path)
+        if dialect is None:
+            raise ValueError(
+                f"Unsupported file extension for TypeScript parser: {path}"
+            )
+
+        with open(path, "rb") as f:
+            source = f.read().decode("utf-8", errors="replace")
+        root = get_parser(dialect).parse(source.encode("utf-8")).root_node
+
+        relative_path = os.path.relpath(path, context.base_path).replace("\\", "/")
+        lowered = path.lower()
+        module = TsModule(
+            fqn=module_fqn_for_path(relative_path),
+            path=relative_path,
+            source_root_id=context.source_root_id,
+            source=source,
+            docstring_range=None,
+            dialect=dialect,
+            is_declaration_file=lowered.endswith(_DECLARATION_SUFFIXES),
+        )
+        self._context = context
+        self._source_id = module.id
+        self._is_esm = False
+        self._is_cjs = False
+
+        scope = _Scope(fqn=module.fqn, entity_id=module.id)
+        self._statements(root, scope, ambient=False)
+        module.type_ids = scope.types
+        module.function_ids = scope.functions
+        module.variable_ids = scope.variables
+        module.import_stmt_ids = scope.imports
+        module.export_ids = scope.exports
+        if lowered.endswith(_ESM_SUFFIXES) or (
+            not lowered.endswith(_CJS_SUFFIXES) and self._is_esm
+        ):
+            module.module_kind = "esm"
+        elif lowered.endswith(_CJS_SUFFIXES) or self._is_cjs:
+            module.module_kind = "cjs"
+        context.entity_registry.add(module)
+        return module
+
+    def _mark(self, scope: _Scope, esm: bool) -> None:
+        if scope.entity_id != self._source_id:
+            return
+        if esm:
+            self._is_esm = True
+        else:
+            self._is_cjs = True
+
+    def _add(self, entity):
+        assert self._context is not None
+        self._context.entity_registry.add(entity)
+        return entity
+
+    def _sr(self, node: Node) -> SourceRange:
+        return create_source_range(node, source_id=self._source_id)
+
+    def _span(self, start: Node, end: Node) -> SourceRange:
+        return SourceRange(
+            lineno=start.start_point.row + 1,
+            end_lineno=end.end_point.row + 1,
+            col_offset=start.start_point.column,
+            end_col_offset=end.end_point.column,
+            source_id=self._source_id,
+        )
+
+    def _statements(self, container: Node, scope: _Scope, ambient: bool) -> None:
+        for child in container.named_children:
+            self._statement(child, scope, ambient)
+
+    def _statement(self, node: Node, scope: _Scope, ambient: bool) -> None:
+        kind = node.type
+        if kind == "import_statement":
+            self._import_statement(node, scope)
+        elif kind == "export_statement":
+            self._export_statement(node, scope, ambient)
+        elif kind == "expression_statement":
+            self._expression_statement(node, scope)
+        else:
+            self._declaration(node, scope, ambient)
+
+    def _declaration(
+        self,
+        node: Node,
+        scope: _Scope,
+        ambient: bool,
+        decorators: list[Annotation] | None = None,
+        default_name: str | None = None,
+    ) -> list[tuple[str, SymbolID]]:
+        kind = node.type
+        if kind == "ambient_declaration":
+            results: list[tuple[str, SymbolID]] = []
+            if has_token(node, "global"):
+                body = next(
+                    (c for c in node.named_children if c.type == "statement_block"),
+                    None,
+                )
+                if body is not None:
+                    results.append(
+                        self._namespace_chain(node, ["global"], body, scope, True)
+                    )
+                return results
+            for child in node.named_children:
+                results.extend(
+                    self._declaration(child, scope, True, decorators, default_name)
+                )
+            return results
+        if kind in _CLASS_NODES:
+            return [self._class(node, scope, ambient, decorators or [], default_name)]
+        if kind == "interface_declaration":
+            return [self._interface(node, scope, ambient)]
+        if kind == "enum_declaration":
+            return [self._enum(node, scope, ambient)]
+        if kind == "type_alias_declaration":
+            return [self._type_alias(node, scope, ambient)]
+        if kind in ("internal_module", "module"):
+            return [self._namespace(node, scope, ambient)]
+        if kind in _FUNCTION_NODES:
+            return [self._function(node, scope, ambient, default_name)]
+        if kind in ("lexical_declaration", "variable_declaration"):
+            return self._variables(node, scope, ambient)
+        return []
+
+    def _docstring(self, node: Node) -> SourceRange | None:
+        anchor = node
+        while anchor.parent is not None and anchor.parent.type in (
+            "export_statement",
+            "ambient_declaration",
+        ):
+            anchor = anchor.parent
+        previous = anchor.prev_named_sibling
+        if (
+            previous is not None
+            and previous.type == "comment"
+            and node_text(previous).startswith("/**")
+            and previous.end_point.row >= anchor.start_point.row - 1
+        ):
+            return self._sr(previous)
+        return None
+
+    def _annotation(self, decorator: Node) -> Annotation:
+        expression = decorator.named_children[0] if decorator.named_children else None
+        if expression is not None and expression.type == "call_expression":
+            expression = expression.child_by_field_name("function")
+        return Annotation(source_range=self._sr(decorator), name=node_text(expression))
+
+    def _decorators(self, node: Node) -> list[Annotation]:
+        return [self._annotation(c) for c in node.children if c.type == "decorator"]
+
+    def _type_parameters(self, node: Node) -> list[str]:
+        params = node.child_by_field_name("type_parameters")
+        if params is None:
+            return []
+        return [
+            node_text(p.child_by_field_name("name"))
+            for p in params.named_children
+            if p.type == "type_parameter"
+        ]
+
+    @staticmethod
+    def _type_name(node: Node) -> str:
+        if node.type == "generic_type":
+            return node_text(node.child_by_field_name("name"))
+        return node_text(node)
+
+    def _export(
+        self,
+        scope: _Scope,
+        node: Node,
+        export_kind: str,
+        exported_name: str | None = None,
+        local_name: str | None = None,
+        specifier: str | None = None,
+        target_id: SymbolID | None = None,
+        value_range: SourceRange | None = None,
+        is_type_only: bool = False,
+    ) -> None:
+        export = TsExport(
+            parent_id=scope.entity_id,
+            fqn=f"{scope.fqn}.{exported_name or '*'}",
+            source_range=self._sr(node),
+            export_kind=export_kind,
+            exported_name=exported_name,
+            local_name=local_name,
+            specifier=specifier,
+            target_id=target_id,
+            value_range=value_range,
+            is_type_only=is_type_only,
+        )
+        scope.exports.append(self._add(export).id)
+
+    def _import(
+        self,
+        scope: _Scope,
+        node: Node,
+        import_kind: str,
+        specifier: str,
+        imported_name: str | None = None,
+        local_name: str | None = None,
+        is_type_only: bool = False,
+    ) -> None:
+        entity = TsImport(
+            parent_id=scope.entity_id,
+            source_range=self._sr(node),
+            fqn=f"{scope.fqn}.{local_name}" if local_name else None,
+            specifier=specifier,
+            import_kind=import_kind,
+            imported_name=imported_name,
+            local_name=local_name,
+            is_type_only=is_type_only,
+        )
+        scope.imports.append(self._add(entity).id)
+
+    def _import_statement(self, node: Node, scope: _Scope) -> None:
+        is_type_only = has_token(node, "type")
+        require_clause = next(
+            (c for c in node.named_children if c.type == "import_require_clause"), None
+        )
+        if require_clause is not None:
+            local = next(
+                (c for c in require_clause.named_children if c.type == "identifier"),
+                None,
+            )
+            specifier = string_value(require_clause.child_by_field_name("source"))
+            self._import(
+                scope, node, "import_equals", specifier, local_name=node_text(local)
+            )
+            self._mark(scope, esm=False)
+            return
+        self._mark(scope, esm=True)
+        specifier = string_value(node.child_by_field_name("source"))
+        clause = next(
+            (c for c in node.named_children if c.type == "import_clause"), None
+        )
+        if clause is None:
+            self._import(scope, node, "side_effect", specifier)
+            return
+        for part in clause.named_children:
+            if part.type == "identifier":
+                self._import(
+                    scope,
+                    part,
+                    "default",
+                    specifier,
+                    "default",
+                    node_text(part),
+                    is_type_only,
+                )
+            elif part.type == "namespace_import":
+                local = next(
+                    (c for c in part.named_children if c.type == "identifier"), None
+                )
+                self._import(
+                    scope,
+                    part,
+                    "namespace",
+                    specifier,
+                    None,
+                    node_text(local),
+                    is_type_only,
+                )
+            elif part.type == "named_imports":
+                for spec in part.named_children:
+                    if spec.type != "import_specifier":
+                        continue
+                    name = node_text(spec.child_by_field_name("name"))
+                    alias = spec.child_by_field_name("alias")
+                    self._import(
+                        scope,
+                        spec,
+                        "named",
+                        specifier,
+                        name,
+                        node_text(alias) if alias is not None else name,
+                        is_type_only or has_token(spec, "type"),
+                    )
+
+    def _export_statement(self, node: Node, scope: _Scope, ambient: bool) -> None:
+        is_default = has_token(node, "default")
+        is_type_only = has_token(node, "type")
+        declaration = node.child_by_field_name("declaration")
+        value = node.child_by_field_name("value")
+        source = node.child_by_field_name("source")
+        if declaration is not None:
+            self._mark(scope, esm=True)
+            results = self._declaration(
+                declaration,
+                scope,
+                ambient,
+                self._decorators(node),
+                "default" if is_default else None,
+            )
+            for name, entity_id in results:
+                self._export(
+                    scope,
+                    node,
+                    "default" if is_default else "named",
+                    "default" if is_default else name,
+                    name,
+                    target_id=entity_id,
+                )
+            return
+        if value is not None:
+            self._mark(scope, esm=True)
+            if value.type in _CLASS_NODES or value.type in _FUNCTION_NODES:
+                ((name, entity_id),) = self._declaration(
+                    value, scope, ambient, self._decorators(node), "default"
+                )
+                self._export(
+                    scope, node, "default", "default", name, target_id=entity_id
+                )
+            elif value.type == "identifier":
+                self._export(scope, node, "default", "default", node_text(value))
+            else:
+                self._export(
+                    scope, node, "default", "default", value_range=self._sr(value)
+                )
+            return
+        clause = next(
+            (c for c in node.named_children if c.type == "export_clause"), None
+        )
+        if source is not None:
+            self._mark(scope, esm=True)
+            specifier = string_value(source)
+            namespace = next(
+                (c for c in node.named_children if c.type == "namespace_export"), None
+            )
+            if clause is not None:
+                for spec in clause.named_children:
+                    if spec.type != "export_specifier":
+                        continue
+                    name = node_text(spec.child_by_field_name("name"))
+                    alias = spec.child_by_field_name("alias")
+                    self._export(
+                        scope,
+                        spec,
+                        "re_export",
+                        node_text(alias) if alias is not None else name,
+                        name,
+                        specifier,
+                        is_type_only=is_type_only or has_token(spec, "type"),
+                    )
+            elif namespace is not None:
+                local = next((c for c in namespace.named_children), None)
+                self._export(
+                    scope, node, "star_as", node_text(local), specifier=specifier
+                )
+            else:
+                self._export(scope, node, "star", specifier=specifier)
+            return
+        if clause is not None:
+            self._mark(scope, esm=True)
+            for spec in clause.named_children:
+                if spec.type != "export_specifier":
+                    continue
+                name = node_text(spec.child_by_field_name("name"))
+                alias = spec.child_by_field_name("alias")
+                self._export(
+                    scope,
+                    spec,
+                    "named",
+                    node_text(alias) if alias is not None else name,
+                    name,
+                    is_type_only=is_type_only or has_token(spec, "type"),
+                )
+            return
+        target = next((c for c in node.named_children if c.type != "comment"), None)
+        if has_token(node, "="):
+            self._mark(scope, esm=False)
+            local = (
+                node_text(target)
+                if target is not None and target.type == "identifier"
+                else None
+            )
+            self._export(
+                scope,
+                node,
+                "export_equals",
+                local_name=local,
+                value_range=self._sr(target)
+                if target is not None and local is None
+                else None,
+            )
+        elif has_token(node, "namespace"):
+            self._export(scope, node, "namespace_as", node_text(target))
+
+    @staticmethod
+    def _require_specifier(node: Node | None) -> str | None:
+        if node is None or node.type != "call_expression":
+            return None
+        function = node.child_by_field_name("function")
+        arguments = node.child_by_field_name("arguments")
+        if function is None or node_text(function) != "require" or arguments is None:
+            return None
+        args = [a for a in arguments.named_children if a.type != "comment"]
+        if len(args) == 1 and args[0].type == "string":
+            return string_value(args[0])
+        return None
+
+    @staticmethod
+    def _commonjs_target(left: Node) -> tuple[str, str | None] | None:
+        if left.type != "member_expression":
+            return None
+        obj = left.child_by_field_name("object")
+        prop = node_text(left.child_by_field_name("property"))
+        if obj is None:
+            return None
+        if (
+            obj.type == "identifier"
+            and node_text(obj) == "module"
+            and prop == "exports"
+        ):
+            return ("default", None)
+        if obj.type == "identifier" and node_text(obj) == "exports":
+            return ("named", prop)
+        if obj.type == "member_expression" and node_text(obj) == "module.exports":
+            return ("named", prop)
+        return None
+
+    def _expression_statement(self, node: Node, scope: _Scope) -> None:
+        expression = next((c for c in node.named_children if c.type != "comment"), None)
+        if expression is None:
+            return
+        specifier = self._require_specifier(expression)
+        if specifier is not None:
+            self._mark(scope, esm=False)
+            self._import(scope, node, "side_effect", specifier)
+            return
+        if expression.type != "assignment_expression":
+            return
+        left = expression.child_by_field_name("left")
+        right = expression.child_by_field_name("right")
+        target = self._commonjs_target(left) if left is not None else None
+        if target is None or right is None:
+            return
+        self._mark(scope, esm=False)
+        kind, name = target
+        if kind == "default":
+            local = node_text(right) if right.type == "identifier" else None
+            self._export(
+                scope,
+                node,
+                "cjs_default",
+                local_name=local,
+                value_range=self._sr(right) if local is None else None,
+            )
+            if right.type == "object":
+                for prop in right.named_children:
+                    if prop.type == "shorthand_property_identifier":
+                        self._export(
+                            scope, prop, "cjs_named", node_text(prop), node_text(prop)
+                        )
+                    elif prop.type == "pair":
+                        key = node_text(prop.child_by_field_name("key"))
+                        pair_value = prop.child_by_field_name("value")
+                        local_name = (
+                            node_text(pair_value)
+                            if pair_value is not None
+                            and pair_value.type == "identifier"
+                            else None
+                        )
+                        self._export(scope, prop, "cjs_named", key, local_name)
+            return
+        if right.type in _FUNCTION_NODES or right.type in _CLASS_NODES:
+            ((_, entity_id),) = self._declaration(
+                right, scope, False, default_name=name
+            )
+            self._export(scope, node, "cjs_named", name, target_id=entity_id)
+        elif right.type == "identifier":
+            self._export(scope, node, "cjs_named", name, node_text(right))
+        else:
+            self._export(scope, node, "cjs_named", name, value_range=self._sr(right))
+
+    def _binding_identifiers(self, node: Node | None) -> list[Node]:
+        if node is None:
+            return []
+        if node.type in ("identifier", "shorthand_property_identifier_pattern"):
+            return [node]
+        if node.type == "pair_pattern":
+            return self._binding_identifiers(node.child_by_field_name("value"))
+        if node.type in ("assignment_pattern", "object_assignment_pattern"):
+            return self._binding_identifiers(node.child_by_field_name("left"))
+        result: list[Node] = []
+        for child in node.named_children:
+            result.extend(self._binding_identifiers(child))
+        return result
+
+    def _variables(
+        self, node: Node, scope: _Scope, ambient: bool
+    ) -> list[tuple[str, SymbolID]]:
+        kind_node = node.child_by_field_name("kind")
+        kind = node_text(kind_node) if kind_node is not None else "var"
+        results = []
+        for declarator in node.named_children:
+            if declarator.type != "variable_declarator":
+                continue
+            name_node = declarator.child_by_field_name("name")
+            value = declarator.child_by_field_name("value")
+            type_node = declarator.child_by_field_name("type")
+            specifier = self._require_specifier(value)
+            if specifier is not None and name_node is not None:
+                self._mark(scope, esm=False)
+                if name_node.type == "identifier":
+                    self._import(
+                        scope,
+                        declarator,
+                        "require",
+                        specifier,
+                        None,
+                        node_text(name_node),
+                    )
+                    continue
+                for prop in name_node.named_children:
+                    if prop.type == "shorthand_property_identifier_pattern":
+                        self._import(
+                            scope,
+                            prop,
+                            "require",
+                            specifier,
+                            node_text(prop),
+                            node_text(prop),
+                        )
+                    elif prop.type == "pair_pattern":
+                        local = prop.child_by_field_name("value")
+                        self._import(
+                            scope,
+                            prop,
+                            "require",
+                            specifier,
+                            node_text(prop.child_by_field_name("key")),
+                            node_text(local),
+                        )
+                continue
+            identifiers = self._binding_identifiers(name_node)
+            single = name_node is not None and name_node.type == "identifier"
+            for ident in identifiers:
+                name = node_text(ident)
+                variable = TsVariable(
+                    parent_id=scope.entity_id,
+                    source_range=self._sr(declarator if single else ident),
+                    variable_binding=SimpleBinding(
+                        name=name, fqn=f"{scope.fqn}.{name}"
+                    ),
+                    value_range=self._sr(value)
+                    if single and value is not None
+                    else None,
+                    type_annotation=self._sr(type_node)
+                    if type_node is not None
+                    else None,
+                    modifiers=[kind],
+                    is_ambient=ambient,
+                )
+                scope.variables.append(self._add(variable).id)
+                results.append((name, variable.id))
+        return results
+
+    def _function(
+        self,
+        node: Node,
+        scope: _Scope,
+        ambient: bool,
+        default_name: str | None = None,
+        entity_type: str = "FUNCTION",
+    ) -> tuple[str, SymbolID]:
+        name_node = node.child_by_field_name("name")
+        name = (
+            node_text(name_node)
+            if name_node is not None
+            else (default_name or "default")
+        )
+        function = TsFunction(
+            name=name,
+            fqn=f"{scope.fqn}.{name}",
+            parent_id=scope.entity_id,
+            type=entity_type,
+            source_range=self._sr(node),
+            docstring_range=self._docstring(node),
+            signature=self._signature(node),
+            is_async=has_token(node, "async"),
+            is_generator=has_token(node, "*") or "generator" in node.type,
+            is_ambient=ambient,
+            has_body=node.child_by_field_name("body") is not None,
+            type_parameters=self._type_parameters(node),
+        )
+        scope.functions.append(self._add(function).id)
+        return name, function.id
+
+    def _signature(self, node: Node) -> Signature | None:
+        parameters = node.child_by_field_name("parameters") or node.child_by_field_name(
+            "parameter"
+        )
+        if parameters is None:
+            return None
+        return_type = node.child_by_field_name("return_type")
+        return Signature(
+            signature_range=self._span(node, return_type or parameters),
+            arguments_range=self._sr(parameters),
+            return_type_range=self._sr(return_type)
+            if return_type is not None
+            else None,
+        )
+
+    def _class(
+        self,
+        node: Node,
+        scope: _Scope,
+        ambient: bool,
+        decorators: list[Annotation],
+        default_name: str | None,
+    ) -> tuple[str, SymbolID]:
+        name_node = node.child_by_field_name("name")
+        name = (
+            node_text(name_node)
+            if name_node is not None
+            else (default_name or "default")
+        )
+        fqn = f"{scope.fqn}.{name}"
+        extends = None
+        implements: list[str] = []
+        heritage = next(
+            (c for c in node.named_children if c.type == "class_heritage"), None
+        )
+        if heritage is not None:
+            for clause in heritage.named_children:
+                if clause.type == "extends_clause":
+                    value = clause.child_by_field_name("value")
+                    extends = node_text(value) if value is not None else None
+                elif clause.type == "implements_clause":
+                    implements = [self._type_name(t) for t in clause.named_children]
+                elif extends is None:
+                    extends = node_text(clause)
+        cls = TsClass(
+            name=name,
+            fqn=fqn,
+            parent_id=scope.entity_id,
+            source_range=self._sr(node),
+            docstring_range=self._docstring(node),
+            annotations=[*decorators, *self._decorators(node)],
+            visibility=None,
+            is_abstract=node.type == "abstract_class_declaration"
+            or has_token(node, "abstract"),
+            is_ambient=ambient,
+            extends=extends,
+            implements=implements,
+            type_parameters=self._type_parameters(node),
+        )
+        body = node.child_by_field_name("body")
+        if body is not None:
+            self._class_members(body, cls, fqn, ambient)
+        scope.types.append(self._add(cls).id)
+        return name, cls.id
+
+    @staticmethod
+    def _visibility(node: Node, name_node: Node | None) -> str:
+        if name_node is not None and name_node.type == "private_property_identifier":
+            return "private"
+        modifier = next(
+            (c for c in node.named_children if c.type == "accessibility_modifier"), None
+        )
+        return node_text(modifier) if modifier is not None else "public"
+
+    def _class_members(self, body: Node, cls: TsClass, fqn: str, ambient: bool) -> None:
+        member_scope = _Scope(fqn=fqn, entity_id=cls.id)
+        pending: list[Annotation] = []
+        for member in body.named_children:
+            if member.type == "decorator":
+                pending.append(self._annotation(member))
+                continue
+            leading, pending = pending, []
+            if member.type in _FIELD_NODES:
+                name_node = member.child_by_field_name(
+                    "name"
+                ) or member.child_by_field_name("property")
+                cls.property_ids.append(
+                    self._property(
+                        member,
+                        name_node,
+                        member_scope,
+                        self._visibility(member, name_node),
+                        leading,
+                    )
+                )
+            elif member.type == "method_definition":
+                self._method(member, cls, member_scope, ambient, leading)
+            elif member.type in _METHOD_SIGNATURE_NODES:
+                _, entity_id = self._function(
+                    member, member_scope, ambient, entity_type="METHOD"
+                )
+                function = (
+                    self._context.entity_registry.get(entity_id)
+                    if self._context
+                    else None
+                )
+                if isinstance(function, TsFunction):
+                    function.is_abstract = has_token(
+                        member, "abstract"
+                    ) or member.type.startswith("abstract")
+                    function.is_static = has_token(member, "static")
+                    function.visibility = self._visibility(member, None)
+                    function.annotations = [*leading, *self._decorators(member)]
+                cls.method_ids.append(entity_id)
+
+    def _property(
+        self,
+        node: Node,
+        name_node: Node | None,
+        scope: _Scope,
+        visibility: str | None,
+        leading: list[Annotation] | None = None,
+    ) -> SymbolID:
+        name = node_text(name_node)
+        type_node = node.child_by_field_name("type")
+        value = node.child_by_field_name("value")
+        prop = TsProperty(
+            parent_id=scope.entity_id,
+            source_range=self._sr(node),
+            variable_binding=SimpleBinding(name=name, fqn=f"{scope.fqn}.{name}"),
+            value_range=self._sr(value) if value is not None else None,
+            type_annotation=self._sr(type_node) if type_node is not None else None,
+            visibility=visibility,
+            is_static=has_token(node, "static"),
+            is_readonly=has_token(node, "readonly"),
+            is_optional=has_token(node, "?"),
+            is_abstract=has_token(node, "abstract"),
+            annotations=[*(leading or []), *self._decorators(node)],
+        )
+        return self._add(prop).id
+
+    def _method(
+        self,
+        node: Node,
+        cls: TsClass,
+        scope: _Scope,
+        ambient: bool,
+        leading: list[Annotation],
+    ) -> None:
+        name_node = node.child_by_field_name("name")
+        name = node_text(name_node)
+        if name == "constructor":
+            entity_type = "CONSTRUCTOR"
+        elif has_token(node, "get"):
+            entity_type = "GETTER"
+        elif has_token(node, "set"):
+            entity_type = "SETTER"
+        else:
+            entity_type = "METHOD"
+        _, entity_id = self._function(node, scope, ambient, entity_type=entity_type)
+        method = self._context.entity_registry.get(entity_id) if self._context else None
+        if isinstance(method, TsFunction):
+            method.is_static = has_token(node, "static")
+            method.is_optional = has_token(node, "?")
+            method.visibility = self._visibility(node, name_node)
+            method.annotations = [*leading, *self._decorators(node)]
+        cls.method_ids.append(entity_id)
+        if entity_type != "CONSTRUCTOR":
+            return
+        parameters = node.child_by_field_name("parameters")
+        for param in parameters.named_children if parameters is not None else []:
+            modifier = next(
+                (c for c in param.named_children if c.type == "accessibility_modifier"),
+                None,
+            )
+            if modifier is None and not has_token(param, "readonly"):
+                continue
+            pattern = param.child_by_field_name("pattern")
+            if pattern is None or pattern.type != "identifier":
+                continue
+            param_type = param.child_by_field_name("type")
+            prop = TsProperty(
+                parent_id=cls.id,
+                source_range=self._sr(param),
+                variable_binding=SimpleBinding(
+                    name=node_text(pattern), fqn=f"{cls.fqn}.{node_text(pattern)}"
+                ),
+                value_range=None,
+                type_annotation=self._sr(param_type)
+                if param_type is not None
+                else None,
+                visibility=node_text(modifier) if modifier is not None else "public",
+                is_readonly=has_token(param, "readonly"),
+                is_optional=param.type == "optional_parameter",
+            )
+            cls.property_ids.append(self._add(prop).id)
+
+    def _interface(
+        self, node: Node, scope: _Scope, ambient: bool
+    ) -> tuple[str, SymbolID]:
+        name = node_text(node.child_by_field_name("name"))
+        fqn = f"{scope.fqn}.{name}"
+        extends_clause = next(
+            (c for c in node.named_children if c.type == "extends_type_clause"), None
+        )
+        iface = TsInterface(
+            name=name,
+            fqn=fqn,
+            parent_id=scope.entity_id,
+            source_range=self._sr(node),
+            docstring_range=self._docstring(node),
+            visibility=None,
+            is_ambient=ambient,
+            extends=(
+                [self._type_name(t) for t in extends_clause.named_children]
+                if extends_clause is not None
+                else []
+            ),
+            type_parameters=self._type_parameters(node),
+        )
+        body = node.child_by_field_name("body")
+        member_scope = _Scope(fqn=fqn, entity_id=iface.id)
+        for member in body.named_children if body is not None else []:
+            if member.type == "property_signature":
+                name_node = member.child_by_field_name("name")
+                iface.property_ids.append(
+                    self._property(member, name_node, member_scope, None)
+                )
+            elif member.type == "method_signature":
+                _, entity_id = self._function(
+                    member, member_scope, ambient, entity_type="METHOD"
+                )
+                function = (
+                    self._context.entity_registry.get(entity_id)
+                    if self._context
+                    else None
+                )
+                if isinstance(function, TsFunction):
+                    function.is_optional = has_token(member, "?")
+                iface.method_ids.append(entity_id)
+        scope.types.append(self._add(iface).id)
+        return name, iface.id
+
+    def _enum(self, node: Node, scope: _Scope, ambient: bool) -> tuple[str, SymbolID]:
+        name = node_text(node.child_by_field_name("name"))
+        fqn = f"{scope.fqn}.{name}"
+        enum = TsEnum(
+            name=name,
+            fqn=fqn,
+            parent_id=scope.entity_id,
+            source_range=self._sr(node),
+            docstring_range=self._docstring(node),
+            visibility=None,
+            is_const=has_token(node, "const"),
+            is_ambient=ambient,
+        )
+        body = node.child_by_field_name("body")
+        for member in body.named_children if body is not None else []:
+            if member.type == "enum_assignment":
+                member_name = string_value(member.child_by_field_name("name"))
+                value = member.child_by_field_name("value")
+            elif member.type in ("property_identifier", "string"):
+                member_name = string_value(member)
+                value = None
+            else:
+                continue
+            entity = TsEnumMember(
+                name=member_name,
+                fqn=f"{fqn}.{member_name}",
+                parent_id=enum.id,
+                source_range=self._sr(member),
+                value_range=self._sr(value) if value is not None else None,
+            )
+            enum.member_ids.append(self._add(entity).id)
+        scope.types.append(self._add(enum).id)
+        return name, enum.id
+
+    def _type_alias(
+        self, node: Node, scope: _Scope, ambient: bool
+    ) -> tuple[str, SymbolID]:
+        name = node_text(node.child_by_field_name("name"))
+        value = node.child_by_field_name("value")
+        alias = TsTypeAlias(
+            name=name,
+            fqn=f"{scope.fqn}.{name}",
+            parent_id=scope.entity_id,
+            source_range=self._sr(node),
+            docstring_range=self._docstring(node),
+            visibility=None,
+            is_ambient=ambient,
+            type_parameters=self._type_parameters(node),
+            value_range=self._sr(value) if value is not None else None,
+        )
+        scope.types.append(self._add(alias).id)
+        return name, alias.id
+
+    def _namespace(
+        self, node: Node, scope: _Scope, ambient: bool
+    ) -> tuple[str, SymbolID]:
+        name_node = node.child_by_field_name("name")
+        body = node.child_by_field_name("body")
+        if name_node is not None and name_node.type == "string":
+            module_name = string_value(name_node)
+            namespace = TsNamespace(
+                name=module_name,
+                fqn=module_name,
+                parent_id=scope.entity_id,
+                source_range=self._sr(node),
+                docstring_range=self._docstring(node),
+                visibility=None,
+                is_ambient=True,
+                is_ambient_module=True,
+            )
+            self._fill_namespace(namespace, body, True)
+            scope.types.append(self._add(namespace).id)
+            return module_name, namespace.id
+        return self._namespace_chain(
+            node, node_text(name_node).split("."), body, scope, ambient
+        )
+
+    def _namespace_chain(
+        self,
+        node: Node,
+        parts: list[str],
+        body: Node | None,
+        scope: _Scope,
+        ambient: bool,
+    ) -> tuple[str, SymbolID]:
+        namespace = TsNamespace(
+            name=parts[0],
+            fqn=f"{scope.fqn}.{parts[0]}",
+            parent_id=scope.entity_id,
+            source_range=self._sr(node),
+            docstring_range=self._docstring(node),
+            visibility=None,
+            is_ambient=ambient,
+        )
+        if len(parts) > 1:
+            inner_scope = _Scope(fqn=namespace.fqn, entity_id=namespace.id)
+            self._namespace_chain(node, parts[1:], body, inner_scope, ambient)
+            namespace.inner_type_ids = inner_scope.types
+        else:
+            self._fill_namespace(namespace, body, ambient)
+        scope.types.append(self._add(namespace).id)
+        return parts[0], namespace.id
+
+    def _fill_namespace(
+        self, namespace: TsNamespace, body: Node | None, ambient: bool
+    ) -> None:
+        inner = _Scope(fqn=namespace.fqn, entity_id=namespace.id)
+        if body is not None:
+            self._statements(body, inner, ambient)
+        namespace.inner_type_ids = inner.types
+        namespace.function_ids = inner.functions
+        namespace.variable_ids = inner.variables
+        namespace.import_stmt_ids = inner.imports
+        namespace.export_ids = inner.exports
