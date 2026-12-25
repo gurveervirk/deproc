@@ -613,3 +613,96 @@ class TestReviewFindings:
     def test_type_star_export_is_not_a_syntax_error(self, tmp_path):
         module, _ = _parse(tmp_path, "t.ts", "export type * from './x';\n")
         assert not module.has_syntax_errors
+
+
+class TestCodeRabbitFindings:
+    def test_quoted_member_names(self, tmp_path):
+        content = "class A {\n  'a-b': number;\n  \"m\"() {}\n}\ninterface I { 'c-d': string; \"n\"(): void; }\n"
+        _, ctx = _parse(tmp_path, "q.ts", content)
+        assert {"q.A.a-b", "q.I.c-d"} <= set(_by_fqn(ctx, TsProperty))
+        assert {"q.A.m", "q.I.n"} <= set(_by_fqn(ctx, TsFunction))
+
+    def test_exported_require_binding(self, tmp_path):
+        content = (
+            'export const fs = require("fs");\nexport const { a } = require("./x");\n'
+        )
+        module, ctx = _parse(tmp_path, "r.ts", content)
+        exports = sorted(
+            (e.exported_name, e.target_id is not None) for e in _of(ctx, TsExport)
+        )
+        assert exports == [("a", True), ("fs", True)]
+        assert len(module.export_ids) == 2
+
+    def test_signature_kinds(self, tmp_path):
+        content = (
+            "declare class C {\n  constructor();\n  get x(): number;\n  set x(v: number);\n"
+            "  method?(): void;\n}\n"
+            "interface I { get y(): number; set y(v: number); }\n"
+        )
+        _, ctx = _parse(tmp_path, "s.d.ts", content)
+        kinds = sorted((f.fqn, f.type) for f in _of(ctx, TsFunction))
+        assert kinds == sorted(
+            [
+                ("s.C.constructor", "CONSTRUCTOR"),
+                ("s.C.x", "GETTER"),
+                ("s.C.x", "SETTER"),
+                ("s.C.method", "METHOD"),
+                ("s.I.y", "GETTER"),
+                ("s.I.y", "SETTER"),
+            ]
+        )
+        method = next(f for f in _of(ctx, TsFunction) if f.fqn == "s.C.method")
+        assert method.is_optional
+
+    def test_namespace_name_with_spaces(self, tmp_path):
+        _, ctx = _parse(tmp_path, "m.ts", "export namespace A . B {}\n")
+        assert set(_by_fqn(ctx, TsNamespace)) == {"m.A", "m.A.B"}
+
+    def test_module_exports_with_spaces(self, tmp_path):
+        module, ctx = _parse(tmp_path, "a.js", "module . exports . name = 1;\n")
+        assert module.module_kind == "cjs"
+        assert [e.exported_name for e in _of(ctx, TsExport)] == ["name"]
+
+
+class TestSecondReviewFindings:
+    @pytest.mark.parametrize(
+        ("content", "inner"),
+        [
+            ("declare namespace A { namespace B { function f(): void; } }\n", "a.A.B"),
+            (
+                "declare module 'acme' { namespace Inner { function g(): void; } }\n",
+                "acme.Inner",
+            ),
+        ],
+    )
+    def test_namespaces_inside_ambient_contexts_stay_ambient(
+        self, tmp_path, content, inner
+    ):
+        _, ctx = _parse(tmp_path, "a.d.ts", content)
+        assert _by_fqn(ctx, TsNamespace)[inner].is_ambient
+        assert all(f.is_ambient for f in _of(ctx, TsFunction))
+
+    def test_commonjs_object_shorthand_methods(self, tmp_path):
+        _, ctx = _parse(
+            tmp_path, "c.js", "module.exports = { foo() {}, ...rest, bar };\n"
+        )
+        named = sorted(
+            e.exported_name for e in _of(ctx, TsExport) if e.export_kind == "cjs_named"
+        )
+        assert named == ["bar", "foo"]
+
+    def test_out_of_range_code_point_escape(self, tmp_path):
+        _, ctx = _parse(tmp_path, "m.ts", "import x from '\\u{110000}';\n")
+        (imported,) = _of(ctx, TsImport)
+        assert imported.specifier == "\\u{110000}"
+
+    def test_surrogate_pair_escape(self, tmp_path):
+        _, ctx = _parse(tmp_path, "o.ts", "enum E { '\\uD83D\\uDE00' = 1 }\n")
+        (member,) = _of(ctx, TsEnumMember)
+        assert member.name == "\U0001f600"
+        member.name.encode("utf-8")
+
+    def test_syntax_error_deep_inside_nested_code(self, tmp_path):
+        content = "var a = " + "[" * 500 + "1 +" + "]" * 500 + ";\n"
+        module, _ = _parse(tmp_path, "deep.js", content)
+        assert module.has_syntax_errors

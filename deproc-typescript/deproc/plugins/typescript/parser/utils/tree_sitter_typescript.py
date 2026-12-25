@@ -56,13 +56,16 @@ _SIMPLE_ESCAPES = {
 
 def _decode_escape(text: str) -> str:
     body = text[1:]
+    digits = None
     if body.startswith("u{") and body.endswith("}"):
-        return chr(int(body[2:-1], 16))
-    if body[:1] in ("u", "x") and len(body) > 1:
+        digits = body[2:-1]
+    elif body[:1] in ("u", "x") and len(body) > 1:
+        digits = body[1:]
+    if digits is not None:
         try:
-            return chr(int(body[1:], 16))
-        except ValueError:
-            return body
+            return chr(int(digits, 16))
+        except (ValueError, OverflowError):
+            return text
     if body in ("\n", "\r\n", "\r", "\u2028", "\u2029"):
         return ""
     return _SIMPLE_ESCAPES.get(body, body)
@@ -79,7 +82,11 @@ def string_value(node: Node | None) -> str:
             parts.append(node_text(child))
         elif child.type == "escape_sequence":
             parts.append(_decode_escape(node_text(child)))
-    return "".join(parts)
+    return (
+        "".join(parts)
+        .encode("utf-16", "surrogatepass")
+        .decode("utf-16", errors="replace")
+    )
 
 
 def name_value(node: Node | None) -> str:
