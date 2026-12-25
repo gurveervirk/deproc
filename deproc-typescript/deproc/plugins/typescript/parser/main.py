@@ -27,6 +27,7 @@ from .utils.tree_sitter_typescript import (
     create_source_range,
     get_parser,
     has_token,
+    name_value,
     node_text,
     string_value,
 )
@@ -85,6 +86,21 @@ def module_fqn_for_path(relative_path: str) -> str:
     return fqn
 
 
+def _is_type_keyword_error(node: Node) -> bool:
+    return (
+        node.type == "ERROR"
+        and node.parent is not None
+        and node.parent.type == "export_statement"
+        and node_text(node) == "type"
+    )
+
+
+def _has_syntax_errors(node: Node) -> bool:
+    if node.is_missing or (node.type == "ERROR" and not _is_type_keyword_error(node)):
+        return True
+    return any(_has_syntax_errors(child) for child in node.children if child.has_error)
+
+
 @dataclass
 class _Scope:
     fqn: str
@@ -126,6 +142,7 @@ class TypeScriptSourceParser(SourceParser):
             docstring_range=None,
             dialect=dialect,
             is_declaration_file=lowered.endswith(_DECLARATION_SUFFIXES),
+            has_syntax_errors=root.has_error and _has_syntax_errors(root),
         )
         self._context = context
         self._source_id = module.id
@@ -185,6 +202,13 @@ class TypeScriptSourceParser(SourceParser):
             self._export_statement(node, scope, ambient)
         elif kind == "expression_statement":
             self._expression_statement(node, scope)
+        elif kind == "ERROR":
+            for child in node.named_children:
+                anonymous = (
+                    child.type in _CLASS_NODES or child.type in _FUNCTION_NODES
+                ) and child.child_by_field_name("name") is None
+                if not anonymous:
+                    self._statement(child, scope, ambient)
         else:
             self._declaration(node, scope, ambient)
 
@@ -228,7 +252,23 @@ class TypeScriptSourceParser(SourceParser):
             return [self._function(node, scope, ambient, default_name)]
         if kind in ("lexical_declaration", "variable_declaration"):
             return self._variables(node, scope, ambient)
+        if kind == "import_alias":
+            return [self._import_alias(node, scope)]
         return []
+
+    def _import_alias(self, node: Node, scope: _Scope) -> tuple[str, SymbolID]:
+        local, target = [*node.named_children, None, None][:2]
+        name = node_text(local)
+        entity = TsImport(
+            parent_id=scope.entity_id,
+            source_range=self._sr(node),
+            fqn=f"{scope.fqn}.{name}",
+            specifier=node_text(target),
+            import_kind="import_alias",
+            local_name=name,
+        )
+        scope.imports.append(self._add(entity).id)
+        return name, entity.id
 
     def _docstring(self, node: Node) -> SourceRange | None:
         anchor = node
@@ -237,12 +277,16 @@ class TypeScriptSourceParser(SourceParser):
             "ambient_declaration",
         ):
             anchor = anchor.parent
+        first = anchor
         previous = anchor.prev_named_sibling
+        while previous is not None and previous.type == "decorator":
+            first = previous
+            previous = previous.prev_named_sibling
         if (
             previous is not None
             and previous.type == "comment"
             and node_text(previous).startswith("/**")
-            and previous.end_point.row >= anchor.start_point.row - 1
+            and previous.end_point.row >= first.start_point.row - 1
         ):
             return self._sr(previous)
         return None
@@ -283,11 +327,12 @@ class TypeScriptSourceParser(SourceParser):
         target_id: SymbolID | None = None,
         value_range: SourceRange | None = None,
         is_type_only: bool = False,
+        source_range: SourceRange | None = None,
     ) -> None:
         export = TsExport(
             parent_id=scope.entity_id,
             fqn=f"{scope.fqn}.{exported_name or '*'}",
-            source_range=self._sr(node),
+            source_range=source_range or self._sr(node),
             export_kind=export_kind,
             exported_name=exported_name,
             local_name=local_name,
@@ -332,7 +377,12 @@ class TypeScriptSourceParser(SourceParser):
             )
             specifier = string_value(require_clause.child_by_field_name("source"))
             self._import(
-                scope, node, "import_equals", specifier, local_name=node_text(local)
+                scope,
+                node,
+                "import_equals",
+                specifier,
+                local_name=node_text(local),
+                is_type_only=is_type_only,
             )
             self._mark(scope, esm=False)
             return
@@ -372,7 +422,7 @@ class TypeScriptSourceParser(SourceParser):
                 for spec in part.named_children:
                     if spec.type != "import_specifier":
                         continue
-                    name = node_text(spec.child_by_field_name("name"))
+                    name = name_value(spec.child_by_field_name("name"))
                     alias = spec.child_by_field_name("alias")
                     self._import(
                         scope,
@@ -380,13 +430,15 @@ class TypeScriptSourceParser(SourceParser):
                         "named",
                         specifier,
                         name,
-                        node_text(alias) if alias is not None else name,
+                        name_value(alias) if alias is not None else name,
                         is_type_only or has_token(spec, "type"),
                     )
 
     def _export_statement(self, node: Node, scope: _Scope, ambient: bool) -> None:
         is_default = has_token(node, "default")
-        is_type_only = has_token(node, "type")
+        is_type_only = has_token(node, "type") or any(
+            _is_type_keyword_error(c) for c in node.children
+        )
         declaration = node.child_by_field_name("declaration")
         value = node.child_by_field_name("value")
         source = node.child_by_field_name("source")
@@ -399,7 +451,13 @@ class TypeScriptSourceParser(SourceParser):
                 self._decorators(node),
                 "default" if is_default else None,
             )
+            multiple = len(results) > 1
             for name, entity_id in results:
+                target = (
+                    self._context.entity_registry.get(entity_id)
+                    if multiple and self._context
+                    else None
+                )
                 self._export(
                     scope,
                     node,
@@ -407,6 +465,7 @@ class TypeScriptSourceParser(SourceParser):
                     "default" if is_default else name,
                     name,
                     target_id=entity_id,
+                    source_range=getattr(target, "source_range", None),
                 )
             return
         if value is not None:
@@ -438,13 +497,13 @@ class TypeScriptSourceParser(SourceParser):
                 for spec in clause.named_children:
                     if spec.type != "export_specifier":
                         continue
-                    name = node_text(spec.child_by_field_name("name"))
+                    name = name_value(spec.child_by_field_name("name"))
                     alias = spec.child_by_field_name("alias")
                     self._export(
                         scope,
                         spec,
                         "re_export",
-                        node_text(alias) if alias is not None else name,
+                        name_value(alias) if alias is not None else name,
                         name,
                         specifier,
                         is_type_only=is_type_only or has_token(spec, "type"),
@@ -452,23 +511,30 @@ class TypeScriptSourceParser(SourceParser):
             elif namespace is not None:
                 local = next((c for c in namespace.named_children), None)
                 self._export(
-                    scope, node, "star_as", node_text(local), specifier=specifier
+                    scope,
+                    node,
+                    "star_as",
+                    name_value(local),
+                    specifier=specifier,
+                    is_type_only=is_type_only,
                 )
             else:
-                self._export(scope, node, "star", specifier=specifier)
+                self._export(
+                    scope, node, "star", specifier=specifier, is_type_only=is_type_only
+                )
             return
         if clause is not None:
             self._mark(scope, esm=True)
             for spec in clause.named_children:
                 if spec.type != "export_specifier":
                     continue
-                name = node_text(spec.child_by_field_name("name"))
+                name = name_value(spec.child_by_field_name("name"))
                 alias = spec.child_by_field_name("alias")
                 self._export(
                     scope,
                     spec,
                     "named",
-                    node_text(alias) if alias is not None else name,
+                    name_value(alias) if alias is not None else name,
                     name,
                     is_type_only=is_type_only or has_token(spec, "type"),
                 )
@@ -530,6 +596,9 @@ class TypeScriptSourceParser(SourceParser):
         expression = next((c for c in node.named_children if c.type != "comment"), None)
         if expression is None:
             return
+        if expression.type in ("internal_module", "module"):
+            self._declaration(expression, scope, False)
+            return
         specifier = self._require_specifier(expression)
         if specifier is not None:
             self._mark(scope, esm=False)
@@ -545,6 +614,14 @@ class TypeScriptSourceParser(SourceParser):
         self._mark(scope, esm=False)
         kind, name = target
         if kind == "default":
+            if right.type in _FUNCTION_NODES or right.type in _CLASS_NODES:
+                ((local, entity_id),) = self._declaration(
+                    right, scope, False, default_name="default"
+                )
+                self._export(
+                    scope, node, "cjs_default", local_name=local, target_id=entity_id
+                )
+                return
             local = node_text(right) if right.type == "identifier" else None
             self._export(
                 scope,
@@ -560,7 +637,7 @@ class TypeScriptSourceParser(SourceParser):
                             scope, prop, "cjs_named", node_text(prop), node_text(prop)
                         )
                     elif prop.type == "pair":
-                        key = node_text(prop.child_by_field_name("key"))
+                        key = name_value(prop.child_by_field_name("key"))
                         pair_value = prop.child_by_field_name("value")
                         local_name = (
                             node_text(pair_value)
@@ -594,6 +671,43 @@ class TypeScriptSourceParser(SourceParser):
             result.extend(self._binding_identifiers(child))
         return result
 
+    def _require_pattern(
+        self, pattern: Node, specifier: str, scope: _Scope
+    ) -> list[Node]:
+        leftovers = []
+        for prop in pattern.named_children:
+            if prop.type == "shorthand_property_identifier_pattern":
+                self._import(
+                    scope, prop, "require", specifier, node_text(prop), node_text(prop)
+                )
+            elif prop.type == "object_assignment_pattern":
+                left = prop.child_by_field_name("left")
+                self._import(
+                    scope, prop, "require", specifier, node_text(left), node_text(left)
+                )
+            elif prop.type == "pair_pattern":
+                key = name_value(prop.child_by_field_name("key"))
+                value = prop.child_by_field_name("value")
+                if value is not None and value.type == "assignment_pattern":
+                    value = value.child_by_field_name("left")
+                if value is not None and value.type == "identifier":
+                    self._import(
+                        scope, prop, "require", specifier, key, node_text(value)
+                    )
+                elif value is not None:
+                    leftovers.append(value)
+            elif prop.type == "rest_pattern":
+                ident = next(
+                    (c for c in prop.named_children if c.type == "identifier"), None
+                )
+                if ident is not None:
+                    self._import(
+                        scope, prop, "require", specifier, None, node_text(ident)
+                    )
+            elif prop.type != "comment":
+                leftovers.append(prop)
+        return leftovers
+
     def _variables(
         self, node: Node, scope: _Scope, ambient: bool
     ) -> list[tuple[str, SymbolID]]:
@@ -619,29 +733,20 @@ class TypeScriptSourceParser(SourceParser):
                         node_text(name_node),
                     )
                     continue
-                for prop in name_node.named_children:
-                    if prop.type == "shorthand_property_identifier_pattern":
-                        self._import(
-                            scope,
-                            prop,
-                            "require",
-                            specifier,
-                            node_text(prop),
-                            node_text(prop),
-                        )
-                    elif prop.type == "pair_pattern":
-                        local = prop.child_by_field_name("value")
-                        self._import(
-                            scope,
-                            prop,
-                            "require",
-                            specifier,
-                            node_text(prop.child_by_field_name("key")),
-                            node_text(local),
-                        )
-                continue
-            identifiers = self._binding_identifiers(name_node)
-            single = name_node is not None and name_node.type == "identifier"
+                leftovers = (
+                    self._require_pattern(name_node, specifier, scope)
+                    if name_node.type == "object_pattern"
+                    else [name_node]
+                )
+                identifiers = [
+                    ident
+                    for part in leftovers
+                    for ident in self._binding_identifiers(part)
+                ]
+                single = False
+            else:
+                identifiers = self._binding_identifiers(name_node)
+                single = name_node is not None and name_node.type == "identifier"
             for ident in identifiers:
                 name = node_text(ident)
                 variable = TsVariable(

@@ -43,13 +43,46 @@ def has_token(node: Node, token: str) -> bool:
     return any(not child.is_named and child.type == token for child in node.children)
 
 
+_SIMPLE_ESCAPES = {
+    "n": "\n",
+    "t": "\t",
+    "r": "\r",
+    "b": "\b",
+    "f": "\f",
+    "v": "\v",
+    "0": "\0",
+}
+
+
+def _decode_escape(text: str) -> str:
+    body = text[1:]
+    if body.startswith("u{") and body.endswith("}"):
+        return chr(int(body[2:-1], 16))
+    if body[:1] in ("u", "x") and len(body) > 1:
+        try:
+            return chr(int(body[1:], 16))
+        except ValueError:
+            return body
+    if body in ("\n", "\r\n", "\r", "\u2028", "\u2029"):
+        return ""
+    return _SIMPLE_ESCAPES.get(body, body)
+
+
 def string_value(node: Node | None) -> str:
     if node is None:
         return ""
-    fragments = [
-        node_text(c) for c in node.named_children if c.type == "string_fragment"
-    ]
-    if fragments:
-        return "".join(fragments)
-    text = node_text(node)
-    return text[1:-1] if len(text) >= 2 and text[0] in "'\"`" else text
+    if node.type != "string":
+        return node_text(node)
+    parts = []
+    for child in node.named_children:
+        if child.type == "string_fragment":
+            parts.append(node_text(child))
+        elif child.type == "escape_sequence":
+            parts.append(_decode_escape(node_text(child)))
+    return "".join(parts)
+
+
+def name_value(node: Node | None) -> str:
+    if node is not None and node.type == "string":
+        return string_value(node)
+    return node_text(node)

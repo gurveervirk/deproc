@@ -488,3 +488,128 @@ class TestAmbientAndDecorators:
             "A",
             "B",
         ]
+
+
+class TestReviewFindings:
+    def test_each_name_of_an_exported_declaration_gets_its_own_export(self, tmp_path):
+        content = (
+            "export const a = 1, b = 2;\n"
+            "export const { c, d } = obj;\n"
+            "export declare const x: number, y: number;\n"
+        )
+        module, ctx = _parse(tmp_path, "m.ts", content)
+        exports = _of(ctx, TsExport)
+        assert sorted(e.exported_name for e in exports) == [
+            "a",
+            "b",
+            "c",
+            "d",
+            "x",
+            "y",
+        ]
+        assert len(set(module.export_ids)) == 6
+
+    @pytest.mark.parametrize(
+        ("content", "fqns"),
+        [
+            ("namespace A { export const x = 1; }\n", {"n.A"}),
+            ("namespace A.B.C {}\n", {"n.A", "n.A.B", "n.A.B.C"}),
+        ],
+    )
+    def test_namespace_without_export(self, tmp_path, content, fqns):
+        _, ctx = _parse(tmp_path, "n.ts", content)
+        assert set(_by_fqn(ctx, TsNamespace)) == fqns
+
+    def test_namespace_without_export_keeps_its_members(self, tmp_path):
+        _, ctx = _parse(tmp_path, "n.ts", "namespace A { export const x = 1; }\n")
+        assert "n.A.x" in _by_fqn(ctx, TsVariable)
+
+    def test_quoted_specifier_names(self, tmp_path):
+        content = (
+            "export { a as 'str name' } from './z';\n"
+            "import { 'other name' as o } from './y';\n"
+        )
+        _, ctx = _parse(tmp_path, "g.ts", content)
+        (export,) = _of(ctx, TsExport)
+        assert export.exported_name == "str name"
+        assert export.fqn == "g.str name"
+        (imported,) = _of(ctx, TsImport)
+        assert imported.imported_name == "other name"
+
+    def test_quoted_commonjs_keys(self, tmp_path):
+        _, ctx = _parse(tmp_path, "c.js", "module.exports = { 'a-b': x };\n")
+        named = [e for e in _of(ctx, TsExport) if e.export_kind == "cjs_named"]
+        assert [e.exported_name for e in named] == ["a-b"]
+
+    def test_docstring_above_a_decorated_method(self, tmp_path):
+        content = "class A {\n  /** doc */\n  @Dec()\n  m() {}\n}\n"
+        _, ctx = _parse(tmp_path, "a.ts", content)
+        method = _by_fqn(ctx, TsFunction)["a.A.m"]
+        assert method.docstring_range is not None
+        assert method.docstring_range.lineno == 2
+
+    def test_class_assigned_to_module_exports(self, tmp_path):
+        _, ctx = _parse(tmp_path, "e.js", "module.exports = class Foo { m() {} };\n")
+        assert "e.Foo" in _by_fqn(ctx, TsClass)
+        assert "e.Foo.m" in _by_fqn(ctx, TsFunction)
+        (export,) = _of(ctx, TsExport)
+        assert export.export_kind == "cjs_default"
+        assert export.target_id == _by_fqn(ctx, TsClass)["e.Foo"].id
+
+    def test_import_aliases(self, tmp_path):
+        _, ctx = _parse(tmp_path, "f.ts", "import A = N.B;\nexport import C = N.D;\n")
+        imports = sorted(
+            (i.import_kind, i.local_name, i.specifier) for i in _of(ctx, TsImport)
+        )
+        assert imports == [("import_alias", "A", "N.B"), ("import_alias", "C", "N.D")]
+        (export,) = _of(ctx, TsExport)
+        assert (export.export_kind, export.exported_name) == ("named", "C")
+        assert export.target_id is not None
+
+    def test_syntax_error_keeps_what_can_be_recovered(self, tmp_path):
+        content = "export class A {\n  m( {\n}\nexport function after() {}\nexport class B {}\n"
+        module, ctx = _parse(tmp_path, "broken.ts", content)
+        assert module.has_syntax_errors
+        assert "broken.B" in _by_fqn(ctx, TsClass)
+
+    def test_clean_file_has_no_syntax_errors(self, tmp_path):
+        module, _ = _parse(tmp_path, "ok.ts", "export const a = 1;\n")
+        assert not module.has_syntax_errors
+
+    def test_commonjs_destructuring_forms(self, tmp_path):
+        content = (
+            "const [a] = require('x');\n"
+            "const { b = 1, ...rest } = require('y');\n"
+            "const { c: { d } } = require('z');\n"
+        )
+        _, ctx = _parse(tmp_path, "r.js", content)
+        imports = sorted(
+            ((i.specifier, i.imported_name, i.local_name) for i in _of(ctx, TsImport)),
+            key=str,
+        )
+        assert imports == sorted([("y", "b", "b"), ("y", None, "rest")], key=str)
+        assert {"r.a", "r.d"} <= set(_by_fqn(ctx, TsVariable))
+        assert all("{" not in (i.local_name or "") for i in _of(ctx, TsImport))
+
+    def test_escape_sequences_in_strings(self, tmp_path):
+        content = "import x from './caf\\u00e9';\nenum E { 'a\\'b' }\n"
+        _, ctx = _parse(tmp_path, "esc.ts", content)
+        (imported,) = _of(ctx, TsImport)
+        assert imported.specifier == "./caf\u00e9"
+        assert "esc.E.a'b" in _by_fqn(ctx, TsEnumMember)
+
+    def test_type_only_flags(self, tmp_path):
+        content = (
+            "export type * from './x';\n"
+            "export type * as ns from './y';\n"
+            "import type X = require('x');\n"
+        )
+        _, ctx = _parse(tmp_path, "t.ts", content)
+        assert all(e.is_type_only for e in _of(ctx, TsExport))
+        assert len(_of(ctx, TsExport)) == 2
+        (imported,) = _of(ctx, TsImport)
+        assert imported.is_type_only
+
+    def test_type_star_export_is_not_a_syntax_error(self, tmp_path):
+        module, _ = _parse(tmp_path, "t.ts", "export type * from './x';\n")
+        assert not module.has_syntax_errors

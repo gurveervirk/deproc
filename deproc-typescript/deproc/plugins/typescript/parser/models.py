@@ -37,6 +37,7 @@ class TsModule(SourceFile):
     dialect: str
     is_declaration_file: bool = False
     module_kind: str = "script"
+    has_syntax_errors: bool = False
     export_ids: list[SymbolID] = field(default_factory=list)
 
 
