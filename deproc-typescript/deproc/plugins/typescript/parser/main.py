@@ -413,6 +413,7 @@ class TypeScriptSourceParser(SourceParser):
         if clause is None:
             self._import(scope, node, "side_effect", specifier)
             return
+        first_import = len(scope.imports)
         for part in clause.named_children:
             if part.type == "identifier":
                 self._import(
@@ -452,6 +453,8 @@ class TypeScriptSourceParser(SourceParser):
                         name_value(alias) if alias is not None else name,
                         is_type_only or has_token(spec, "type"),
                     )
+        if len(scope.imports) == first_import:
+            self._import(scope, node, "side_effect", specifier)
 
     def _export_statement(self, node: Node, scope: _Scope, ambient: bool) -> None:
         is_default = has_token(node, "default")
@@ -639,6 +642,18 @@ class TypeScriptSourceParser(SourceParser):
             return
         self._mark(scope, esm=False)
         kind, name = target
+        for call in self._require_calls(right):
+            self._import(scope, call, "require", self._require_specifier(call) or "")
+        direct = self._require_specifier(right)
+        if direct is not None:
+            self._export(
+                scope,
+                node,
+                "cjs_default" if kind == "default" else "cjs_named",
+                name,
+                specifier=direct,
+            )
+            return
         if kind == "default":
             if right.type in _FUNCTION_NODES or right.type in _CLASS_NODES:
                 ((local, entity_id),) = self._declaration(
@@ -687,6 +702,16 @@ class TypeScriptSourceParser(SourceParser):
             self._export(scope, node, "cjs_named", name, node_text(right))
         else:
             self._export(scope, node, "cjs_named", name, value_range=self._sr(right))
+
+    def _require_calls(self, node: Node) -> list[Node]:
+        calls = []
+        stack = [node]
+        while stack:
+            current = stack.pop()
+            if self._require_specifier(current) is not None:
+                calls.append(current)
+            stack.extend(reversed(current.named_children))
+        return calls
 
     def _binding_identifiers(self, node: Node | None) -> list[Node]:
         if node is None:
@@ -771,6 +796,8 @@ class TypeScriptSourceParser(SourceParser):
                         if name_node.type == "object_pattern"
                         else [name_node]
                     )
+                if len(scope.imports) == first_import:
+                    self._import(scope, declarator, "require", specifier)
                 for import_id in scope.imports[first_import:]:
                     imported = (
                         self._context.entity_registry.get(import_id)

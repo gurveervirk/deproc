@@ -587,7 +587,15 @@ class TestReviewFindings:
             ((i.specifier, i.imported_name, i.local_name) for i in _of(ctx, TsImport)),
             key=str,
         )
-        assert imports == sorted([("y", "b", "b"), ("y", None, "rest")], key=str)
+        assert imports == sorted(
+            [
+                ("x", None, None),
+                ("y", "b", "b"),
+                ("y", None, "rest"),
+                ("z", None, None),
+            ],
+            key=str,
+        )
         assert {"r.a", "r.d"} <= set(_by_fqn(ctx, TsVariable))
         assert all("{" not in (i.local_name or "") for i in _of(ctx, TsImport))
 
@@ -706,3 +714,31 @@ class TestSecondReviewFindings:
         content = "var a = " + "[" * 500 + "1 +" + "]" * 500 + ";\n"
         module, _ = _parse(tmp_path, "deep.js", content)
         assert module.has_syntax_errors
+
+
+class TestThirdReviewFindings:
+    def test_every_require_call_records_an_import(self, tmp_path):
+        content = (
+            "module.exports = require('./lib');\n"
+            "exports.x = require('./x');\n"
+            "module.exports.y = { a: require('./a') };\n"
+        )
+        _, ctx = _parse(tmp_path, "a.js", content)
+        assert sorted(i.specifier for i in _of(ctx, TsImport)) == [
+            "./a",
+            "./lib",
+            "./x",
+        ]
+        default = next(e for e in _of(ctx, TsExport) if e.export_kind == "cjs_default")
+        assert default.specifier == "./lib"
+        named = next(e for e in _of(ctx, TsExport) if e.exported_name == "x")
+        assert named.specifier == "./x"
+
+    def test_empty_import_clause_is_a_side_effect_import(self, tmp_path):
+        _, ctx = _parse(
+            tmp_path, "j.ts", "import {} from 'x';\nimport y = require('y');\n"
+        )
+        assert sorted((i.import_kind, i.specifier) for i in _of(ctx, TsImport)) == [
+            ("import_equals", "y"),
+            ("side_effect", "x"),
+        ]
