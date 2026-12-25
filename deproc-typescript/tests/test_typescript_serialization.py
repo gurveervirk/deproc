@@ -3,7 +3,7 @@ import json
 
 import pytest
 from deproc.core.context import Context
-from deproc.plugins.typescript import TypeScriptSourceParser
+from deproc.plugins.typescript import TypeScriptLinker, TypeScriptSourceParser
 from deproc.plugins.typescript.parser.models import TsModule
 from deproc.plugins.typescript.utils.serialization import (
     TYPE_TO_CLASS,
@@ -41,7 +41,11 @@ def entities(tmp_path):
     path.write_text(SAMPLE)
     ctx = Context(base_path=str(tmp_path))
     ctx.source_root_id = "root-a"
-    TypeScriptSourceParser().parse_file(str(path), ctx)
+    (tmp_path / "package.json").write_text(
+        '{"name": "acme-app", "type": "module", "exports": {".": "./src/invoice.js"}}'
+    )
+    module = TypeScriptSourceParser().parse_file(str(path), ctx)
+    TypeScriptLinker().link_files([module], ctx)
     return list(ctx.entity_registry.values())
 
 
@@ -100,6 +104,12 @@ def test_record_fields_follow_the_shared_conventions(entities):
     assert "signature_lineno" in total_meta
     assert "arguments_lineno" in total_meta
     assert "return_type_lineno" in total_meta
+
+    (package,) = by_type["NPM_PACKAGE"]
+    assert (package["name"], package["full_path"]) == ("acme-app", "acme-app")
+    assert json.loads(package["metadata_json"])["exports"] == {".": "./src/invoice.js"}
+    (directory,) = by_type["TS_DIRECTORY"]
+    assert (directory["name"], directory["full_path"]) == ("src", "src")
 
     names = {(r["type"], r["full_path"]) for rs in by_type.values() for r in rs}
     assert ("PROPERTY", "src/invoice.Invoice.amount") in names

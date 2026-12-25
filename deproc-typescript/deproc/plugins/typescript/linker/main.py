@@ -1,0 +1,116 @@
+import json
+import os
+import posixpath
+
+from deproc.core.context import Context
+from deproc.core.interfaces import Linker
+
+from ..parser.models import TsModule
+from .models import TsDirectory, TsPackage
+
+
+class TypeScriptLinker(Linker[TsModule, TsDirectory | TsPackage]):
+    def link_files(
+        self, nodes: list[TsModule], context: Context
+    ) -> list[TsDirectory | TsPackage]:
+        directories: dict[str, TsDirectory] = {}
+        packages: dict[str, TsPackage | None] = {}
+
+        def directory_for(path: str) -> TsDirectory:
+            if path not in directories:
+                directories[path] = TsDirectory(
+                    path=path,
+                    fqn=path,
+                    name=posixpath.basename(path),
+                    source_root_id=context.source_root_id,
+                )
+                parent = posixpath.dirname(path)
+                if parent:
+                    parent_directory = directory_for(parent)
+                    directories[path].parent_id = parent_directory.id
+                    parent_directory.subdirectory_ids.append(directories[path].id)
+            return directories[path]
+
+        def package_for(path: str) -> TsPackage | None:
+            if path in packages:
+                return packages[path]
+            manifest = posixpath.join(path, "package.json") if path else "package.json"
+            package = None
+            if os.path.isfile(os.path.join(context.base_path, manifest)):
+                package = self._read_package(manifest, path, context)
+            elif path and posixpath.basename(path) != "node_modules":
+                package = package_for(posixpath.dirname(path))
+            packages[path] = package
+            return package
+
+        for module in sorted(nodes, key=lambda m: m.path):
+            if not isinstance(module, TsModule):
+                continue
+            parent = posixpath.dirname(module.path)
+            if parent:
+                directory = directory_for(parent)
+                directory.module_ids.append(module.id)
+                if module.fqn == parent:
+                    directory.index_module_ids.append(module.id)
+            package = package_for(parent)
+            if package is not None:
+                package.module_ids.append(module.id)
+
+        for path, directory in directories.items():
+            package = package_for(path)
+            if package is not None:
+                directory.package_id = package.id
+                if posixpath.dirname(package.path) == path:
+                    package.directory_id = directory.id
+
+        found = sorted(
+            {id(p): p for p in packages.values() if p is not None}.values(),
+            key=lambda p: p.path,
+        )
+        for directory in directories.values():
+            directory.subdirectory_ids.sort()
+            directory.module_ids.sort()
+            directory.index_module_ids.sort()
+            context.entity_registry.add(directory)
+        for package in found:
+            package.module_ids.sort()
+            context.entity_registry.add(package)
+
+        top_level = sorted(
+            (d for d in directories.values() if d.parent_id is None),
+            key=lambda d: d.path,
+        )
+        return [*top_level, *found]
+
+    @staticmethod
+    def _read_package(manifest: str, directory: str, context: Context) -> TsPackage:
+        try:
+            with open(os.path.join(context.base_path, manifest), "rb") as f:
+                data = json.loads(f.read().decode("utf-8"))
+        except (OSError, UnicodeDecodeError, ValueError):
+            data = None
+        if not isinstance(data, dict):
+            return TsPackage(
+                path=manifest,
+                fqn=directory or ".",
+                is_valid=False,
+                source_root_id=context.source_root_id,
+            )
+
+        def text(key: str) -> str | None:
+            value = data.get(key)
+            return value if isinstance(value, str) else None
+
+        name = text("name")
+        return TsPackage(
+            path=manifest,
+            fqn=name or directory or ".",
+            name=name,
+            version=text("version"),
+            module_type=text("type"),
+            types=text("types"),
+            typings=text("typings"),
+            main=text("main"),
+            exports=data.get("exports"),
+            source_root_id=context.source_root_id,
+        )

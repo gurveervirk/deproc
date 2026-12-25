@@ -1,0 +1,170 @@
+import json
+
+from deproc.core.context import Context
+from deproc.plugins.typescript import TypeScriptLinker, TypeScriptSourceParser
+from deproc.plugins.typescript.linker.models import TsDirectory, TsPackage
+
+
+def _write(root, files):
+    for relative_path, content in files.items():
+        path = root / relative_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content if isinstance(content, str) else json.dumps(content))
+
+
+def _link(root, files, source_root_id=None, parse=None):
+    _write(root, files)
+    ctx = Context(base_path=str(root))
+    ctx.source_root_id = source_root_id
+    parser = TypeScriptSourceParser()
+    modules = [
+        parser.parse_file(str(root / path), ctx)
+        for path in sorted(files)
+        if (parse or (lambda p: not p.endswith(".json")))(path)
+    ]
+    roots = TypeScriptLinker().link_files(modules, ctx)
+    return ctx, modules, roots
+
+
+def _of(ctx, cls):
+    return {e.fqn: e for e in ctx.entity_registry.values() if type(e) is cls}
+
+
+def _module(modules, path):
+    return next(m for m in modules if m.path == path)
+
+
+def test_directory_tree(tmp_path):
+    files = {
+        "src/billing/invoice.ts": "export class Invoice {}\n",
+        "src/billing/index.ts": "export * from './invoice';\n",
+        "src/app.ts": "export const app = 1;\n",
+        "lib/util.js": "exports.u = 1;\n",
+        "main.ts": "export {};\n",
+    }
+    ctx, modules, roots = _link(tmp_path, files)
+    dirs = _of(ctx, TsDirectory)
+    assert set(dirs) == {"src", "src/billing", "lib"}
+    assert dirs["src/billing"].parent_id == dirs["src"].id
+    assert dirs["src"].parent_id is None
+    assert dirs["src"].subdirectory_ids == [dirs["src/billing"].id]
+    assert dirs["src"].name == "src"
+    assert dirs["src/billing"].name == "billing"
+    assert sorted(dirs["src/billing"].module_ids) == sorted(
+        [
+            _module(modules, "src/billing/invoice.ts").id,
+            _module(modules, "src/billing/index.ts").id,
+        ]
+    )
+    assert dirs["src/billing"].index_module_ids == [
+        _module(modules, "src/billing/index.ts").id
+    ]
+    assert dirs["src"].module_ids == [_module(modules, "src/app.ts").id]
+    assert [r.fqn for r in roots if isinstance(r, TsDirectory)] == ["lib", "src"]
+    assert not any(
+        d.module_ids == [_module(modules, "main.ts").id] for d in dirs.values()
+    )
+
+
+def test_packages_own_their_modules(tmp_path):
+    files = {
+        "package.json": {"name": "acme-app", "version": "1.0.0", "type": "module"},
+        "src/app.ts": "export {};\n",
+        "node_modules/acme-billing/package.json": {
+            "name": "acme-billing",
+            "version": "2.1.0",
+            "types": "lib/index.d.ts",
+            "main": "lib/index.js",
+            "exports": {
+                ".": {"types": "./lib/index.d.ts", "default": "./lib/index.js"}
+            },
+        },
+        "node_modules/acme-billing/lib/index.d.ts": "export declare const bill: number;\n",
+        "node_modules/@acme/shipping/package.json": {
+            "name": "@acme/shipping",
+            "typings": "t.d.ts",
+        },
+        "node_modules/@acme/shipping/t.d.ts": "export declare const ship: number;\n",
+    }
+    ctx, modules, roots = _link(tmp_path, files)
+    packages = _of(ctx, TsPackage)
+    assert set(packages) == {"acme-app", "acme-billing", "@acme/shipping"}
+    app = packages["acme-app"]
+    assert (app.path, app.version, app.module_type) == (
+        "package.json",
+        "1.0.0",
+        "module",
+    )
+    assert app.module_ids == [_module(modules, "src/app.ts").id]
+    billing = packages["acme-billing"]
+    assert billing.path == "node_modules/acme-billing/package.json"
+    assert (billing.types, billing.main) == ("lib/index.d.ts", "lib/index.js")
+    assert billing.exports == {
+        ".": {"types": "./lib/index.d.ts", "default": "./lib/index.js"}
+    }
+    assert billing.module_ids == [
+        _module(modules, "node_modules/acme-billing/lib/index.d.ts").id
+    ]
+    assert packages["@acme/shipping"].typings == "t.d.ts"
+    dirs = _of(ctx, TsDirectory)
+    assert dirs["node_modules/acme-billing"].package_id == billing.id
+    assert dirs["node_modules/acme-billing/lib"].package_id == billing.id
+    assert billing.directory_id == dirs["node_modules/acme-billing"].id
+    assert dirs["src"].package_id == app.id
+    assert app.directory_id is None
+    assert {p.fqn for p in roots if isinstance(p, TsPackage)} == set(packages)
+
+
+def test_node_modules_contents_do_not_belong_to_the_project_package(tmp_path):
+    files = {
+        "package.json": {"name": "acme-app"},
+        "node_modules/loose.d.ts": "export {};\n",
+        "node_modules/@acme/bare.d.ts": "export {};\n",
+    }
+    ctx, _, _ = _link(tmp_path, files)
+    assert _of(ctx, TsPackage) == {}
+    dirs = _of(ctx, TsDirectory)
+    assert dirs["node_modules"].package_id is None
+    assert dirs["node_modules/@acme"].package_id is None
+
+
+def test_invalid_package_json_is_recorded_without_raising(tmp_path):
+    files = {"package.json": "{ not json", "a.ts": "export {};\n"}
+    ctx, modules, _ = _link(tmp_path, files)
+    (package,) = _of(ctx, TsPackage).values()
+    assert not package.is_valid
+    assert package.name is None
+    assert package.fqn == "."
+    assert package.module_ids == [modules[0].id]
+
+
+def test_unnamed_package_uses_its_directory(tmp_path):
+    files = {"tools/package.json": {"private": True}, "tools/run.ts": "export {};\n"}
+    ctx, _, _ = _link(tmp_path, files)
+    (package,) = _of(ctx, TsPackage).values()
+    assert (package.fqn, package.name, package.is_valid) == ("tools", None, True)
+
+
+def test_only_package_json_files_above_given_modules_are_read(tmp_path):
+    files = {
+        "other/package.json": {"name": "unrelated"},
+        "src/a.ts": "export {};\n",
+    }
+    ctx, _, _ = _link(tmp_path, files)
+    assert _of(ctx, TsPackage) == {}
+
+
+def test_ids_are_deterministic_root_scoped_and_distinct(tmp_path):
+    files = {
+        "node_modules/acme/package.json": {"name": "acme"},
+        "node_modules/acme/i.d.ts": "",
+    }
+    first, _, _ = _link(tmp_path / "one", files)
+    second, _, _ = _link(tmp_path / "one", files)
+    other, _, _ = _link(tmp_path / "one", files, source_root_id="root-b")
+    ids = lambda ctx: {e.id for e in ctx.entity_registry.values()}  # noqa: E731
+    assert ids(first) == ids(second)
+    assert ids(first).isdisjoint(ids(other))
+    package = _of(first, TsPackage)["acme"]
+    directory = _of(first, TsDirectory)["node_modules/acme"]
+    assert package.id != directory.id

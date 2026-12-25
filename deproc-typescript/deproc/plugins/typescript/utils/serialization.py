@@ -4,6 +4,7 @@ from typing import Any
 
 from deproc.core.interfaces.parser.models import Entity, Signature
 
+from ..linker.models import TsDirectory, TsPackage
 from ..parser.models import (
     Annotation,
     SimpleBinding,
@@ -39,6 +40,8 @@ TYPE_TO_CLASS: dict[str, type[Entity]] = {
     "PROPERTY": TsProperty,
     "IMPORT": TsImport,
     "EXPORT": TsExport,
+    "TS_DIRECTORY": TsDirectory,
+    "NPM_PACKAGE": TsPackage,
 }
 
 _SKIPPED_FIELDS = {"id", "parent_id", "source"}
@@ -91,6 +94,10 @@ def _decode(name: str, value: Any) -> Any:
 def _identity(entity: Entity) -> tuple[str, str, str] | None:
     if isinstance(entity, TsModule):
         return entity.fqn.rsplit("/", 1)[-1], entity.fqn, "TS_MODULE"
+    if isinstance(entity, TsDirectory):
+        return entity.name, entity.fqn, "TS_DIRECTORY"
+    if isinstance(entity, TsPackage):
+        return entity.name or entity.fqn, entity.fqn, "NPM_PACKAGE"
     if isinstance(entity, TsVariable | TsProperty):
         binding = entity.variable_binding
         if not isinstance(binding, SimpleBinding):
