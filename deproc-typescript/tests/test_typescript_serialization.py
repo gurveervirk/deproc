@@ -118,3 +118,8 @@ def test_language_follows_the_argument(entities):
 
 def test_unknown_record_type_is_ignored():
     assert record_to_entity({"type": "NOPE", "metadata_json": "{}"}) is None
+
+
+def test_accepts_the_shared_plugin_keywords(entities):
+    record = entity_to_record(entities[0], module_exports={}, registry=None)
+    assert record is not None

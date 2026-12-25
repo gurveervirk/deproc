@@ -413,7 +413,7 @@ class TestExports:
         _, ctx = _parse(tmp_path, "lib.d.ts", content)
         assert self._exports(ctx) == sorted(
             [
-                ("export_equals", None, "Invoice", None, False, False),
+                ("export_equals", "export=", "Invoice", None, False, False),
                 ("namespace_as", "AcmeLib", None, None, False, False),
             ]
         )
@@ -435,7 +435,7 @@ class TestExports:
         _, ctx = _parse(tmp_path, "a.js", content)
         assert self._exports(ctx) == sorted(
             [
-                ("cjs_default", None, None, None, False, False),
+                ("cjs_default", "export=", None, None, False, False),
                 ("cjs_named", "A", "A", None, False, False),
                 ("cjs_named", "b", "helper", None, False, False),
                 ("cjs_named", "k", None, None, False, False),
@@ -742,3 +742,93 @@ class TestThirdReviewFindings:
             ("import_equals", "y"),
             ("side_effect", "x"),
         ]
+
+
+class TestFourthReviewFindings:
+    @pytest.mark.parametrize(
+        ("relative_path", "content"),
+        [
+            ("a.js", "module.exports = z;\n"),
+            ("b.ts", "declare class Foo {}\nexport = Foo;\n"),
+        ],
+    )
+    def test_whole_module_exports_do_not_share_the_star_name(
+        self, tmp_path, relative_path, content
+    ):
+        module, ctx = _parse(tmp_path, relative_path, content)
+        (export,) = _of(ctx, TsExport)
+        assert export.exported_name == "export="
+        assert export.fqn == f"{module.fqn}.export="
+
+    @pytest.mark.parametrize(
+        ("content", "specifier"),
+        [
+            ("const w = require('z').w;\n", "z"),
+            ("const debug = require('debug')('acme');\n", "debug"),
+            ("const Acme = require('acme_shipping').default;\n", "acme_shipping"),
+        ],
+    )
+    def test_require_inside_an_initializer_records_an_import(
+        self, tmp_path, content, specifier
+    ):
+        _, ctx = _parse(tmp_path, "j.js", content)
+        assert [i.specifier for i in _of(ctx, TsImport)] == [specifier]
+        assert len(_of(ctx, TsVariable)) == 1
+
+    def test_comment_between_decorator_and_member(self, tmp_path):
+        content = "class A {\n  @Get()\n  /** docs */\n  m() {}\n  @Input()\n  // note\n  p: string;\n}\n"
+        _, ctx = _parse(tmp_path, "a.ts", content)
+        assert [a.name for a in _by_fqn(ctx, TsFunction)["a.A.m"].annotations] == [
+            "Get"
+        ]
+        assert [a.name for a in _by_fqn(ctx, TsProperty)["a.A.p"].annotations] == [
+            "Input"
+        ]
+
+    @pytest.mark.parametrize(
+        ("relative_path", "content", "fqn", "cls"),
+        [
+            ("n.ts", "/** ns doc */\nnamespace A {}\n", "n.A", TsNamespace),
+            ("f.js", "/** fn */\nexports.f = function () {};\n", "f.f", TsFunction),
+            ("k.js", "/** cls */\nmodule.exports = class K {};\n", "k.K", TsClass),
+        ],
+    )
+    def test_docstrings_on_unexported_namespaces_and_commonjs_exports(
+        self, tmp_path, relative_path, content, fqn, cls
+    ):
+        _, ctx = _parse(tmp_path, relative_path, content)
+        entity = _by_fqn(ctx, cls)[fqn]
+        assert entity.docstring_range is not None
+        assert entity.docstring_range.lineno == 1
+
+
+class TestCodeRabbitSecondRound:
+    def test_type_keyword_exemption_is_limited_to_type_star_in_typescript(
+        self, tmp_path
+    ):
+        module, _ = _parse(tmp_path, "a.js", "export type const a = 1;\n")
+        assert module.has_syntax_errors
+
+    def test_comments_inside_an_import_alias(self, tmp_path):
+        _, ctx = _parse(tmp_path, "f.ts", "import /* a */ A /* c */ = N.B;\n")
+        (imported,) = _of(ctx, TsImport)
+        assert (imported.local_name, imported.specifier, imported.fqn) == (
+            "A",
+            "N.B",
+            "f.A",
+        )
+
+    def test_type_only_empty_import_clause(self, tmp_path):
+        _, ctx = _parse(
+            tmp_path, "t.ts", 'import type {} from "x";\nimport {} from "y";\n'
+        )
+        flags = sorted((i.specifier, i.is_type_only) for i in _of(ctx, TsImport))
+        assert flags == [("x", True), ("y", False)]
+
+    def test_require_bound_as_a_parameter_is_not_a_dependency(self, tmp_path):
+        content = (
+            'module.exports = function (require) { require("x"); };\n'
+            'exports.f = function (a = require("y")) { require("z"); };\n'
+        )
+        _, ctx = _parse(tmp_path, "u.js", content)
+        assert sorted(i.specifier for i in _of(ctx, TsImport)) == ["y", "z"]

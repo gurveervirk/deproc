@@ -113,7 +113,12 @@ def _identity(entity: Entity) -> tuple[str, str, str] | None:
     return None
 
 
-def entity_to_record(entity: Entity, language: str = "typescript") -> dict | None:
+def entity_to_record(
+    entity: Entity,
+    language: str = "typescript",
+    module_exports: dict[str, set[str]] | None = None,
+    registry=None,
+) -> dict | None:
     identity = _identity(entity)
     if identity is None:
         return None

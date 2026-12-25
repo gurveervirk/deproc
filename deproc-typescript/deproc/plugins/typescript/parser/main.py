@@ -92,6 +92,8 @@ def _is_type_keyword_error(node: Node) -> bool:
         and node.parent is not None
         and node.parent.type == "export_statement"
         and node_text(node) == "type"
+        and node.next_sibling is not None
+        and node.next_sibling.type in ("*", "namespace_export")
     )
 
 
@@ -106,12 +108,13 @@ def _identifier_parts(node: Node | None) -> list[str]:
     return [node_text(node)]
 
 
-def _has_syntax_errors(root: Node) -> bool:
+def _has_syntax_errors(root: Node, dialect: str) -> bool:
+    typescript = dialect in ("ts", "tsx")
     stack = [root]
     while stack:
         node = stack.pop()
         if node.is_missing or (
-            node.type == "ERROR" and not _is_type_keyword_error(node)
+            node.type == "ERROR" and not (typescript and _is_type_keyword_error(node))
         ):
             return True
         stack.extend(
@@ -161,7 +164,7 @@ class TypeScriptSourceParser(SourceParser):
             docstring_range=None,
             dialect=dialect,
             is_declaration_file=lowered.endswith(_DECLARATION_SUFFIXES),
-            has_syntax_errors=root.has_error and _has_syntax_errors(root),
+            has_syntax_errors=root.has_error and _has_syntax_errors(root, dialect),
         )
         self._context = context
         self._source_id = module.id
@@ -276,7 +279,8 @@ class TypeScriptSourceParser(SourceParser):
         return []
 
     def _import_alias(self, node: Node, scope: _Scope) -> tuple[str, SymbolID]:
-        local, target = [*node.named_children, None, None][:2]
+        operands = [c for c in node.named_children if c.type != "comment"]
+        local, target = [*operands, None, None][:2]
         name = node_text(local)
         entity = TsImport(
             parent_id=scope.entity_id,
@@ -294,6 +298,8 @@ class TypeScriptSourceParser(SourceParser):
         while anchor.parent is not None and anchor.parent.type in (
             "export_statement",
             "ambient_declaration",
+            "expression_statement",
+            "assignment_expression",
         ):
             anchor = anchor.parent
         first = anchor
@@ -454,7 +460,9 @@ class TypeScriptSourceParser(SourceParser):
                         is_type_only or has_token(spec, "type"),
                     )
         if len(scope.imports) == first_import:
-            self._import(scope, node, "side_effect", specifier)
+            self._import(
+                scope, node, "side_effect", specifier, is_type_only=is_type_only
+            )
 
     def _export_statement(self, node: Node, scope: _Scope, ambient: bool) -> None:
         is_default = has_token(node, "default")
@@ -573,6 +581,7 @@ class TypeScriptSourceParser(SourceParser):
                 scope,
                 node,
                 "export_equals",
+                "export=",
                 local_name=local,
                 value_range=self._sr(target)
                 if target is not None and local is None
@@ -650,7 +659,7 @@ class TypeScriptSourceParser(SourceParser):
                 scope,
                 node,
                 "cjs_default" if kind == "default" else "cjs_named",
-                name,
+                "export=" if kind == "default" else name,
                 specifier=direct,
             )
             return
@@ -660,7 +669,7 @@ class TypeScriptSourceParser(SourceParser):
                     right, scope, False, default_name="default"
                 )
                 self._export(
-                    scope, node, "cjs_default", local_name=local, target_id=entity_id
+                    scope, node, "cjs_default", "export=", local, target_id=entity_id
                 )
                 return
             local = node_text(right) if right.type == "identifier" else None
@@ -668,6 +677,7 @@ class TypeScriptSourceParser(SourceParser):
                 scope,
                 node,
                 "cjs_default",
+                "export=",
                 local_name=local,
                 value_range=self._sr(right) if local is None else None,
             )
@@ -703,6 +713,24 @@ class TypeScriptSourceParser(SourceParser):
         else:
             self._export(scope, node, "cjs_named", name, value_range=self._sr(right))
 
+    def _binds_require(self, function: Node) -> bool:
+        parameters = function.child_by_field_name(
+            "parameters"
+        ) or function.child_by_field_name("parameter")
+        if parameters is None:
+            return False
+        patterns = [parameters] if parameters.type == "identifier" else []
+        for param in parameters.named_children:
+            pattern = param.child_by_field_name("pattern") or param
+            if pattern.type in ("assignment_pattern", "object_assignment_pattern"):
+                pattern = pattern.child_by_field_name("left") or pattern
+            patterns.append(pattern)
+        return any(
+            node_text(ident) == "require"
+            for pattern in patterns
+            for ident in self._binding_identifiers(pattern)
+        )
+
     def _require_calls(self, node: Node) -> list[Node]:
         calls = []
         stack = [node]
@@ -710,7 +738,11 @@ class TypeScriptSourceParser(SourceParser):
             current = stack.pop()
             if self._require_specifier(current) is not None:
                 calls.append(current)
-            stack.extend(reversed(current.named_children))
+            children = current.named_children
+            if current.type in _FUNCTION_NODES and self._binds_require(current):
+                body = current.child_by_field_name("body")
+                children = [c for c in children if body is None or c.id != body.id]
+            stack.extend(reversed(children))
         return calls
 
     def _binding_identifiers(self, node: Node | None) -> list[Node]:
@@ -777,6 +809,12 @@ class TypeScriptSourceParser(SourceParser):
             value = declarator.child_by_field_name("value")
             type_node = declarator.child_by_field_name("type")
             specifier = self._require_specifier(value)
+            if specifier is None and value is not None:
+                for call in self._require_calls(value):
+                    self._mark(scope, esm=False)
+                    self._import(
+                        scope, call, "require", self._require_specifier(call) or ""
+                    )
             if specifier is not None and name_node is not None:
                 self._mark(scope, esm=False)
                 first_import = len(scope.imports)
@@ -959,6 +997,8 @@ class TypeScriptSourceParser(SourceParser):
         for member in body.named_children:
             if member.type == "decorator":
                 pending.append(self._annotation(member))
+                continue
+            if member.type == "comment":
                 continue
             leading, pending = pending, []
             if member.type in _FIELD_NODES:
