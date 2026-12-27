@@ -69,6 +69,8 @@ def _decode_range(value: Any) -> SourceRange | None:
 
 
 def _decode(name: str, value: Any) -> Any:
+    if name == "exports":
+        return value
     if name == "signature":
         if not isinstance(value, dict):
             return None

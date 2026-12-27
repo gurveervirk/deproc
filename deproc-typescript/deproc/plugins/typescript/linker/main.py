@@ -49,6 +49,7 @@ class TypeScriptLinker(Linker[TsModule, TsDirectory | TsPackage]):
             parent = posixpath.dirname(module.path)
             if parent:
                 directory = directory_for(parent)
+                module.parent_id = directory.id
                 directory.module_ids.append(module.id)
                 if module.fqn == parent:
                     directory.index_module_ids.append(module.id)
@@ -86,8 +87,8 @@ class TypeScriptLinker(Linker[TsModule, TsDirectory | TsPackage]):
     def _read_package(manifest: str, directory: str, context: Context) -> TsPackage:
         try:
             with open(os.path.join(context.base_path, manifest), "rb") as f:
-                data = json.loads(f.read().decode("utf-8"))
-        except (OSError, UnicodeDecodeError, ValueError):
+                data = json.loads(f.read().decode("utf-8-sig"))
+        except (OSError, UnicodeDecodeError, ValueError, RecursionError):
             data = None
         if not isinstance(data, dict):
             return TsPackage(

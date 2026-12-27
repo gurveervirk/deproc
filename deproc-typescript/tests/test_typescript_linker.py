@@ -168,3 +168,37 @@ def test_ids_are_deterministic_root_scoped_and_distinct(tmp_path):
     package = _of(first, TsPackage)["acme"]
     directory = _of(first, TsDirectory)["node_modules/acme"]
     assert package.id != directory.id
+
+
+def test_too_deeply_nested_package_json_is_invalid(tmp_path):
+    files = {"package.json": "[" * 100_000 + "]" * 100_000, "a.ts": "export {};\n"}
+    ctx, _, _ = _link(tmp_path, files)
+    (package,) = _of(ctx, TsPackage).values()
+    assert not package.is_valid
+
+
+def test_package_json_with_a_byte_order_mark_is_read(tmp_path):
+    (tmp_path / "package.json").write_bytes(
+        b'\xef\xbb\xbf{"name": "acme", "types": "./a.d.ts"}'
+    )
+    ctx, _, _ = _link(tmp_path, {"a.ts": "export {};\n"})
+    (package,) = _of(ctx, TsPackage).values()
+    assert (package.is_valid, package.name, package.types) == (True, "acme", "./a.d.ts")
+
+
+def test_modules_point_to_their_directory(tmp_path):
+    files = {"src/billing/invoice.ts": "export {};\n", "main.ts": "export {};\n"}
+    ctx, modules, _ = _link(tmp_path, files)
+    dirs = _of(ctx, TsDirectory)
+    assert (
+        _module(modules, "src/billing/invoice.ts").parent_id == dirs["src/billing"].id
+    )
+    assert _module(modules, "main.ts").parent_id is None
+
+
+def test_only_directory_index_files_are_index_modules(tmp_path):
+    files = {"src/a/index.ts": "export {};\n", "src/b/index.mts": "export {};\n"}
+    ctx, modules, _ = _link(tmp_path, files)
+    dirs = _of(ctx, TsDirectory)
+    assert dirs["src/a"].index_module_ids == [_module(modules, "src/a/index.ts").id]
+    assert dirs["src/b"].index_module_ids == []

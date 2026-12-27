@@ -4,6 +4,7 @@ import json
 import pytest
 from deproc.core.context import Context
 from deproc.plugins.typescript import TypeScriptLinker, TypeScriptSourceParser
+from deproc.plugins.typescript.linker.models import TsPackage
 from deproc.plugins.typescript.parser.models import TsModule
 from deproc.plugins.typescript.utils.serialization import (
     TYPE_TO_CLASS,
@@ -133,3 +134,22 @@ def test_unknown_record_type_is_ignored():
 def test_accepts_the_shared_plugin_keywords(entities):
     record = entity_to_record(entities[0], module_exports={}, registry=None)
     assert record is not None
+
+
+def test_exports_map_round_trips_verbatim(tmp_path):
+    exports = {"lineno": "./index.js", "default": "./index.js"}
+    (tmp_path / "package.json").write_text(
+        json.dumps({"name": "acme", "exports": exports})
+    )
+    (tmp_path / "a.ts").write_text("export {};\n")
+    ctx = Context(base_path=str(tmp_path))
+    module = TypeScriptSourceParser().parse_file(str(tmp_path / "a.ts"), ctx)
+    (package,) = [
+        e
+        for e in TypeScriptLinker().link_files([module], ctx)
+        if isinstance(e, TsPackage)
+    ]
+    record = entity_to_record(package)
+    assert record is not None
+    restored = record_to_entity(record)
+    assert restored is not None and restored.exports == exports
