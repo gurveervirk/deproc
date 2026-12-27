@@ -3,6 +3,10 @@ import json
 from deproc.core.context import Context
 from deproc.plugins.typescript import TypeScriptLinker, TypeScriptSourceParser
 from deproc.plugins.typescript.linker.models import TsDirectory, TsPackage
+from deproc.plugins.typescript.utils.serialization import (
+    entity_to_record,
+    record_to_entity,
+)
 
 
 def _write(root, files):
@@ -255,3 +259,46 @@ def test_a_manifest_is_either_a_package_or_a_format_scope(tmp_path):
     dirs = _of(ctx, TsDirectory)
     assert all(d.manifest_path is None for d in dirs.values())
     assert dirs["pkgs"].package_id == packages["pkgs"].id
+
+
+def test_format_scopes_keep_their_entry_points(tmp_path):
+    files = {
+        "node_modules/acme/package.json": {"name": "acme"},
+        "node_modules/acme/utils/package.json": {
+            "main": "./index.js",
+            "types": "./index.d.ts",
+            "typings": "./typings.d.ts",
+            "exports": {".": "./index.js", "lineno": "./x.js"},
+        },
+        "node_modules/acme/utils/index.d.ts": "export declare const u: string;\n",
+    }
+    ctx, _, _ = _link(tmp_path, files)
+    utils = _of(ctx, TsDirectory)["node_modules/acme/utils"]
+    assert (utils.main, utils.types, utils.typings, utils.exports) == (
+        "./index.js",
+        "./index.d.ts",
+        "./typings.d.ts",
+        {".": "./index.js", "lineno": "./x.js"},
+    )
+    assert utils.manifest_is_valid is True
+    restored = record_to_entity(entity_to_record(utils))
+    assert isinstance(restored, TsDirectory)
+    assert (restored.exports, restored.main, restored.manifest_is_valid) == (
+        {".": "./index.js", "lineno": "./x.js"},
+        "./index.js",
+        True,
+    )
+
+
+def test_an_invalid_format_scope_stays_observable(tmp_path):
+    files = {
+        "package.json": {"name": "acme-app"},
+        "src/package.json": "{ not json",
+        "src/a.js": "export {};\n",
+    }
+    ctx, modules, _ = _link(tmp_path, files)
+    (package,) = _of(ctx, TsPackage).values()
+    assert package.module_ids == [modules[0].id]
+    src = _of(ctx, TsDirectory)["src"]
+    assert (src.manifest_path, src.manifest_is_valid) == ("src/package.json", False)
+    assert _of(ctx, TsDirectory)["src"].package_id == package.id

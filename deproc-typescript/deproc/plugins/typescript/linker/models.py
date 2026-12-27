@@ -13,7 +13,12 @@ class TsDirectory(Node):
     index_module_ids: list[SymbolID] = field(default_factory=list)
     package_id: SymbolID | None = None
     manifest_path: str | None = None
+    manifest_is_valid: bool | None = None
     module_type: str | None = None
+    types: str | None = None
+    typings: str | None = None
+    main: str | None = None
+    exports: Any = None
 
 
 @dataclass(kw_only=True)

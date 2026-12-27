@@ -88,8 +88,14 @@ class TypeScriptLinker(Linker[TsModule, TsDirectory | TsPackage]):
         owners = {id(p) for p in packages.values() if p is not None}
         for path, manifest in manifests.items():
             if id(manifest) not in owners and path in directories:
-                directories[path].manifest_path = manifest.path
-                directories[path].module_type = manifest.module_type
+                scope = directories[path]
+                scope.manifest_path = manifest.path
+                scope.manifest_is_valid = manifest.is_valid
+                scope.module_type = manifest.module_type
+                scope.types = manifest.types
+                scope.typings = manifest.typings
+                scope.main = manifest.main
+                scope.exports = manifest.exports
 
         found = sorted(
             {id(p): p for p in packages.values() if p is not None}.values(),
