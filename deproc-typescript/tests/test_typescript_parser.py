@@ -2,6 +2,7 @@ import pytest
 from deproc.core.context import Context
 from deproc.core.runtime.registries.entity.utils import entity_fqn
 from deproc.plugins.typescript import TypeScriptSourceParser
+from deproc.plugins.typescript.parser.main import module_fqn_for_path
 from deproc.plugins.typescript.parser.models import (
     TsClass,
     TsEnum,
@@ -832,3 +833,81 @@ class TestCodeRabbitSecondRound:
         )
         _, ctx = _parse(tmp_path, "u.js", content)
         assert sorted(i.specifier for i in _of(ctx, TsImport)) == ["y", "z"]
+
+
+class TestFifthReviewFindings:
+    def test_require_inside_other_top_level_expressions(self, tmp_path):
+        content = (
+            "require('dotenv').config();\n"
+            "app.use(require('cors')());\n"
+            "var a; a = require('a');\n"
+            "global.b = require('b');\n"
+            "(function(){ var m = require('m'); })();\n"
+        )
+        module, ctx = _parse(tmp_path, "s.js", content)
+        assert sorted(i.specifier for i in _of(ctx, TsImport)) == [
+            "a",
+            "b",
+            "cors",
+            "dotenv",
+            "m",
+        ]
+        assert module.module_kind == "cjs"
+
+    def test_require_inside_blocks_and_function_declarations(self, tmp_path):
+        content = (
+            "let fsevents; try { fsevents = require('fsevents'); } catch {}\n"
+            "if (process.env.X) { require('./dev'); }\n"
+            "function lazy() { return require('./lazy'); }\n"
+            "function factory(require) { require('./shadowed'); }\n"
+        )
+        _, ctx = _parse(tmp_path, "b.js", content)
+        assert sorted(i.specifier for i in _of(ctx, TsImport)) == [
+            "./dev",
+            "./lazy",
+            "fsevents",
+        ]
+
+    def test_relative_module_augmentation_names_the_augmented_module(self, tmp_path):
+        content = "declare module './invoice' { interface Invoice { extra: string } }\n"
+        _, ctx = _parse(tmp_path, "src/billing/ext.ts", content)
+        (space,) = _of(ctx, TsNamespace)
+        assert (space.name, space.fqn) == ("./invoice", "src/billing/invoice")
+        assert "src/billing/invoice.Invoice" in _by_fqn(ctx, TsInterface)
+
+    def test_export_import_require(self, tmp_path):
+        module, ctx = _parse(tmp_path, "e.ts", "export import fs = require('fs');\n")
+        (imported,) = _of(ctx, TsImport)
+        assert (imported.import_kind, imported.specifier, imported.local_name) == (
+            "import_equals",
+            "fs",
+            "fs",
+        )
+        (export,) = _of(ctx, TsExport)
+        assert (export.exported_name, export.target_id) == ("fs", imported.id)
+        assert not module.has_syntax_errors
+
+    def test_export_equals_makes_the_module_commonjs(self, tmp_path):
+        content = "import { Foo } from './foo';\ndeclare function acme(): Foo;\nexport = acme;\n"
+        module, _ = _parse(tmp_path, "eq.d.ts", content)
+        assert module.module_kind == "cjs"
+
+
+@pytest.mark.parametrize(
+    ("path", "fqn"),
+    [
+        ("src/billing/index.ts", "src/billing"),
+        ("src/billing/index.tsx", "src/billing"),
+        ("src/billing/index.d.ts", "src/billing"),
+        ("src/billing/index.js", "src/billing"),
+        ("src/billing/index.jsx", "src/billing"),
+        ("src/billing/index.mts", "src/billing/index"),
+        ("src/billing/index.cts", "src/billing/index"),
+        ("src/billing/index.mjs", "src/billing/index"),
+        ("src/billing/index.cjs", "src/billing/index"),
+        ("src/billing/index.d.mts", "src/billing/index"),
+        ("src/billing/index.d.cts", "src/billing/index"),
+    ],
+)
+def test_only_directory_index_files_name_their_directory(path, fqn):
+    assert module_fqn_for_path(path) == fqn

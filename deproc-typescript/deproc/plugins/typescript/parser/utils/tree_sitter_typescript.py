@@ -2,7 +2,7 @@ from functools import cache
 
 import tree_sitter_javascript
 import tree_sitter_typescript
-from tree_sitter import Language, Node, Parser
+from tree_sitter import Language, Node, Parser, Query, QueryCursor
 
 from ..models import SourceRange
 
@@ -21,6 +21,20 @@ def get_language(dialect: str) -> Language:
 
 def get_parser(dialect: str) -> Parser:
     return Parser(get_language(dialect))
+
+
+@cache
+def _require_query(dialect: str) -> Query:
+    return Query(
+        get_language(dialect),
+        '(call_expression function: (identifier) @function (#eq? @function "require"))'
+        " @call",
+    )
+
+
+def require_calls(root: Node, dialect: str) -> list[Node]:
+    calls = QueryCursor(_require_query(dialect)).captures(root).get("call", [])
+    return sorted(calls, key=lambda call: call.start_byte)
 
 
 def node_text(node: Node | None) -> str:
