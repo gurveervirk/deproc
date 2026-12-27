@@ -962,3 +962,33 @@ class TestSixthReviewFindings:
         _, ctx = _parse(tmp_path, "src/app.d.ts", content)
         (space,) = _of(ctx, TsNamespace)
         assert space.fqn == fqn
+
+
+class TestSeventhReviewFindings:
+    def test_exports_alias_on_the_outside_of_a_chain(self, tmp_path):
+        content = (
+            "exports = module.exports = createApplication;\n"
+            "function createApplication() {}\n"
+        )
+        module, ctx = _parse(tmp_path, "e.js", content)
+        (export,) = _of(ctx, TsExport)
+        assert (export.export_kind, export.local_name) == (
+            "cjs_default",
+            "createApplication",
+        )
+        assert module.module_kind == "cjs"
+
+    def test_function_values_in_an_exported_object_are_declared(self, tmp_path):
+        content = "module.exports = { foo: function () {}, baz: () => 1, bar() {} };\n"
+        _, ctx = _parse(tmp_path, "o.js", content)
+        functions = {f.name: f for f in _of(ctx, TsFunction)}
+        assert sorted(functions) == ["bar", "baz", "foo"]
+        exports = {e.exported_name: e for e in _of(ctx, TsExport)}
+        for name in ("foo", "baz", "bar"):
+            assert exports[name].target_id == functions[name].id
+
+    def test_bracket_notation_commonjs_exports(self, tmp_path):
+        content = "exports['foo'] = 1;\nmodule.exports[\"bar\"] = function () {};\n"
+        module, ctx = _parse(tmp_path, "b.js", content)
+        assert sorted(e.exported_name for e in _of(ctx, TsExport)) == ["bar", "foo"]
+        assert module.module_kind == "cjs"

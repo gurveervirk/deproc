@@ -706,10 +706,16 @@ class TypeScriptSourceParser(SourceParser):
 
     @staticmethod
     def _commonjs_target(left: Node) -> tuple[str, str | None] | None:
-        if left.type != "member_expression":
+        if left.type == "subscript_expression":
+            index = left.child_by_field_name("index")
+            if index is None or index.type != "string":
+                return None
+            prop = string_value(index)
+        elif left.type == "member_expression":
+            prop = node_text(left.child_by_field_name("property"))
+        else:
             return None
         obj = left.child_by_field_name("object")
-        prop = node_text(left.child_by_field_name("property"))
         if obj is None:
             return None
         if (
@@ -746,6 +752,18 @@ class TypeScriptSourceParser(SourceParser):
             return
         if expression.type != "assignment_expression":
             return
+        while True:
+            outer_left = expression.child_by_field_name("left")
+            outer_right = expression.child_by_field_name("right")
+            if (
+                outer_left is None
+                or outer_left.type != "identifier"
+                or node_text(outer_left) != "exports"
+                or outer_right is None
+                or outer_right.type != "assignment_expression"
+            ):
+                break
+            expression = outer_right
         left = expression.child_by_field_name("left")
         right = expression.child_by_field_name("right")
         target = self._commonjs_target(left) if left is not None else None
@@ -817,6 +835,15 @@ class TypeScriptSourceParser(SourceParser):
                 elif prop.type == "pair":
                     key = name_value(prop.child_by_field_name("key"))
                     pair_value = prop.child_by_field_name("value")
+                    if pair_value is not None and (
+                        pair_value.type in _FUNCTION_NODES
+                        or pair_value.type in _CLASS_NODES
+                    ):
+                        ((_, entity_id),) = self._declaration(
+                            pair_value, scope, False, default_name=key
+                        )
+                        self._export(scope, prop, "cjs_named", key, target_id=entity_id)
+                        continue
                     local_name = (
                         node_text(pair_value)
                         if pair_value is not None and pair_value.type == "identifier"
