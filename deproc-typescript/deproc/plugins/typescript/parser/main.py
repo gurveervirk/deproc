@@ -66,6 +66,7 @@ _FUNCTION_NODES = {
     "generator_function",
     "arrow_function",
 }
+_REQUIRE_SCOPE_NODES = {*_FUNCTION_NODES, "method_definition"}
 _FIELD_NODES = {"public_field_definition", "field_definition"}
 _METHOD_SIGNATURE_NODES = {"abstract_method_signature", "method_signature"}
 
@@ -685,13 +686,8 @@ class TypeScriptSourceParser(SourceParser):
     def _require_shadowed(self, call: Node) -> bool:
         node = call.parent
         while node is not None:
-            if node.type in _FUNCTION_NODES and self._binds_require(node):
-                body = node.child_by_field_name("body")
-                if (
-                    body is not None
-                    and body.start_byte <= call.start_byte < body.end_byte
-                ):
-                    return True
+            if node.type in _REQUIRE_SCOPE_NODES and self._binds_require(node):
+                return True
             node = node.parent
         return False
 
@@ -755,69 +751,78 @@ class TypeScriptSourceParser(SourceParser):
         target = self._commonjs_target(left) if left is not None else None
         if target is None or right is None:
             return
+        targets: list[tuple[str, str | None, Node]] = [(*target, node)]
+        while right.type == "assignment_expression":
+            inner_left = right.child_by_field_name("left")
+            inner_right = right.child_by_field_name("right")
+            if inner_left is None or inner_right is None:
+                break
+            inner = self._commonjs_target(inner_left)
+            if inner is not None:
+                targets.append((*inner, right))
+            elif not (
+                inner_left.type == "identifier" and node_text(inner_left) == "exports"
+            ):
+                break
+            right = inner_right
         self._mark(scope, esm=False)
-        kind, name = target
         for call in self._require_calls(right):
             self._record_require(scope, call)
         direct = self._require_specifier(right)
-        if direct is not None:
-            self._export(
+        declared = None
+        if direct is None and (
+            right.type in _FUNCTION_NODES or right.type in _CLASS_NODES
+        ):
+            inner_kind, inner_name, _ = targets[-1]
+            (declared,) = self._declaration(
+                right,
                 scope,
-                node,
-                "cjs_default" if kind == "default" else "cjs_named",
-                "export=" if kind == "default" else name,
-                specifier=direct,
+                False,
+                default_name="default" if inner_kind == "default" else inner_name,
             )
-            return
-        if kind == "default":
-            if right.type in _FUNCTION_NODES or right.type in _CLASS_NODES:
-                ((local, entity_id),) = self._declaration(
-                    right, scope, False, default_name="default"
-                )
+        for kind, name, site in targets:
+            export_kind = "cjs_default" if kind == "default" else "cjs_named"
+            exported_name = "export=" if kind == "default" else name
+            if direct is not None:
+                self._export(scope, site, export_kind, exported_name, specifier=direct)
+            elif declared is not None:
+                local, entity_id = declared
                 self._export(
-                    scope, node, "cjs_default", "export=", local, target_id=entity_id
+                    scope,
+                    site,
+                    export_kind,
+                    exported_name,
+                    local if kind == "default" else None,
+                    target_id=entity_id,
                 )
-                return
-            local = node_text(right) if right.type == "identifier" else None
-            self._export(
-                scope,
-                node,
-                "cjs_default",
-                "export=",
-                local_name=local,
-                value_range=self._sr(right) if local is None else None,
-            )
-            if right.type == "object":
-                for prop in right.named_children:
-                    if prop.type == "method_definition":
-                        name, entity_id = self._function(prop, scope, False)
-                        self._export(
-                            scope, prop, "cjs_named", name, target_id=entity_id
-                        )
-                    elif prop.type == "shorthand_property_identifier":
-                        self._export(
-                            scope, prop, "cjs_named", node_text(prop), node_text(prop)
-                        )
-                    elif prop.type == "pair":
-                        key = name_value(prop.child_by_field_name("key"))
-                        pair_value = prop.child_by_field_name("value")
-                        local_name = (
-                            node_text(pair_value)
-                            if pair_value is not None
-                            and pair_value.type == "identifier"
-                            else None
-                        )
-                        self._export(scope, prop, "cjs_named", key, local_name)
-            return
-        if right.type in _FUNCTION_NODES or right.type in _CLASS_NODES:
-            ((_, entity_id),) = self._declaration(
-                right, scope, False, default_name=name
-            )
-            self._export(scope, node, "cjs_named", name, target_id=entity_id)
-        elif right.type == "identifier":
-            self._export(scope, node, "cjs_named", name, node_text(right))
-        else:
-            self._export(scope, node, "cjs_named", name, value_range=self._sr(right))
+            elif right.type == "identifier":
+                self._export(scope, site, export_kind, exported_name, node_text(right))
+            else:
+                self._export(
+                    scope, site, export_kind, exported_name, value_range=self._sr(right)
+                )
+        if (
+            direct is None
+            and right.type == "object"
+            and any(kind == "default" for kind, _, _ in targets)
+        ):
+            for prop in right.named_children:
+                if prop.type == "method_definition":
+                    name, entity_id = self._function(prop, scope, False)
+                    self._export(scope, prop, "cjs_named", name, target_id=entity_id)
+                elif prop.type == "shorthand_property_identifier":
+                    self._export(
+                        scope, prop, "cjs_named", node_text(prop), node_text(prop)
+                    )
+                elif prop.type == "pair":
+                    key = name_value(prop.child_by_field_name("key"))
+                    pair_value = prop.child_by_field_name("value")
+                    local_name = (
+                        node_text(pair_value)
+                        if pair_value is not None and pair_value.type == "identifier"
+                        else None
+                    )
+                    self._export(scope, prop, "cjs_named", key, local_name)
 
     def _binds_require(self, function: Node) -> bool:
         parameters = function.child_by_field_name(
@@ -844,11 +849,9 @@ class TypeScriptSourceParser(SourceParser):
             current = stack.pop()
             if self._require_specifier(current) is not None:
                 calls.append(current)
-            children = current.named_children
-            if current.type in _FUNCTION_NODES and self._binds_require(current):
-                body = current.child_by_field_name("body")
-                children = [c for c in children if body is None or c.id != body.id]
-            stack.extend(reversed(children))
+            if current.type in _REQUIRE_SCOPE_NODES and self._binds_require(current):
+                continue
+            stack.extend(reversed(current.named_children))
         return calls
 
     def _binding_identifiers(self, node: Node | None) -> list[Node]:
@@ -1320,13 +1323,12 @@ class TypeScriptSourceParser(SourceParser):
             module_name = string_value(name_node)
             fqn = module_name
             if module_name.startswith(("./", "../")):
-                fqn = module_fqn_for_path(
-                    posixpath.normpath(
-                        posixpath.join(
-                            posixpath.dirname(self._module_path), module_name
-                        )
-                    )
+                target = posixpath.normpath(
+                    posixpath.join(posixpath.dirname(self._module_path), module_name)
                 )
+                fqn = module_fqn_for_path(target)
+                if dialect_for_path(target) is None and fqn.endswith("/index"):
+                    fqn = fqn[: -len("/index")]
             namespace = TsNamespace(
                 name=module_name,
                 fqn=fqn,

@@ -911,3 +911,54 @@ class TestFifthReviewFindings:
 )
 def test_only_directory_index_files_name_their_directory(path, fqn):
     assert module_fqn_for_path(path) == fqn
+
+
+class TestSixthReviewFindings:
+    def test_require_parameter_of_a_method_is_not_a_dependency(self, tmp_path):
+        content = "class A { m(require) { return require('x'); } }\n"
+        module, ctx = _parse(tmp_path, "m.js", content)
+        assert _of(ctx, TsImport) == []
+        assert module.module_kind == "script"
+
+    def test_chained_commonjs_assignments_record_every_target(self, tmp_path):
+        content = (
+            "exports.b = exports.a = void 0;\nexports.f = exports.g = function () {};\n"
+        )
+        _, ctx = _parse(tmp_path, "c.js", content)
+        exports = {e.exported_name: e for e in _of(ctx, TsExport)}
+        assert sorted(exports) == ["a", "b", "f", "g"]
+        assert exports["a"].value_range is not None
+        (function,) = _of(ctx, TsFunction)
+        assert exports["f"].target_id == exports["g"].target_id == function.id
+
+    def test_module_exports_through_the_exports_alias(self, tmp_path):
+        _, ctx = _parse(tmp_path, "d.js", "module.exports = exports = app;\n")
+        (export,) = _of(ctx, TsExport)
+        assert (export.export_kind, export.local_name) == ("cjs_default", "app")
+
+    def test_defaults_after_a_require_parameter_are_shadowed(self, tmp_path):
+        content = (
+            "function f(require, x = require('virtual')) {}\n"
+            "module.exports = function (require, y = require('v')) {};\n"
+            "exports.g = function (z = require('real')) {};\n"
+        )
+        _, ctx = _parse(tmp_path, "p.js", content)
+        assert [i.specifier for i in _of(ctx, TsImport)] == ["real"]
+
+    @pytest.mark.parametrize(
+        ("target", "fqn"),
+        [
+            ("./billing/index", "src/billing"),
+            ("./billing", "src/billing"),
+            ("./billing/index.js", "src/billing"),
+            ("./billing/index.mjs", "src/billing/index"),
+            ("./invoice.js", "src/invoice"),
+        ],
+    )
+    def test_augmentation_targets_follow_directory_index_names(
+        self, tmp_path, target, fqn
+    ):
+        content = f"declare module '{target}' {{ interface X {{}} }}\n"
+        _, ctx = _parse(tmp_path, "src/app.d.ts", content)
+        (space,) = _of(ctx, TsNamespace)
+        assert space.fqn == fqn
