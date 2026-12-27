@@ -202,3 +202,56 @@ def test_only_directory_index_files_are_index_modules(tmp_path):
     dirs = _of(ctx, TsDirectory)
     assert dirs["src/a"].index_module_ids == [_module(modules, "src/a/index.ts").id]
     assert dirs["src/b"].index_module_ids == []
+
+
+def test_nameless_manifests_inside_a_package_are_format_scopes(tmp_path):
+    files = {
+        "node_modules/acme/package.json": {"name": "acme"},
+        "node_modules/acme/dist/esm/package.json": {"type": "module"},
+        "node_modules/acme/dist/esm/index.js": "export const a = 1;\n",
+        "node_modules/acme/dist/cjs/package.json": {"sideEffects": False},
+        "node_modules/acme/dist/cjs/index.js": "exports.a = 1;\n",
+    }
+    ctx, modules, _ = _link(tmp_path, files)
+    (package,) = _of(ctx, TsPackage).values()
+    assert package.name == "acme"
+    assert sorted(package.module_ids) == sorted(m.id for m in modules)
+    dirs = _of(ctx, TsDirectory)
+    esm, cjs = dirs["node_modules/acme/dist/esm"], dirs["node_modules/acme/dist/cjs"]
+    assert (esm.manifest_path, esm.module_type) == (
+        "node_modules/acme/dist/esm/package.json",
+        "module",
+    )
+    assert (cjs.manifest_path, cjs.module_type) == (
+        "node_modules/acme/dist/cjs/package.json",
+        None,
+    )
+    assert esm.package_id == cjs.package_id == package.id
+    assert dirs["node_modules/acme"].manifest_path is None
+
+
+def test_a_nameless_dependency_is_not_attributed_to_the_project(tmp_path):
+    files = {
+        "package.json": {"name": "acme-app"},
+        "node_modules/acme/package.json": {"type": "module"},
+        "node_modules/acme/i.js": "export {};\n",
+    }
+    ctx, modules, _ = _link(tmp_path, files)
+    packages = _of(ctx, TsPackage)
+    assert list(packages) == ["node_modules/acme"]
+    assert packages["node_modules/acme"].module_ids == [modules[0].id]
+
+
+def test_a_manifest_is_either_a_package_or_a_format_scope(tmp_path):
+    files = {
+        "pkgs/package.json": {"private": True},
+        "pkgs/sub/package.json": {"private": True},
+        "pkgs/sub/a.ts": "export {};\n",
+    }
+    ctx, modules, _ = _link(tmp_path, files)
+    packages = _of(ctx, TsPackage)
+    assert sorted(packages) == ["pkgs", "pkgs/sub"]
+    assert packages["pkgs/sub"].module_ids == [modules[0].id]
+    dirs = _of(ctx, TsDirectory)
+    assert all(d.manifest_path is None for d in dirs.values())
+    assert dirs["pkgs"].package_id == packages["pkgs"].id

@@ -14,6 +14,8 @@ class TypeScriptLinker(Linker[TsModule, TsDirectory | TsPackage]):
         self, nodes: list[TsModule], context: Context
     ) -> list[TsDirectory | TsPackage]:
         directories: dict[str, TsDirectory] = {}
+        manifests: dict[str, TsPackage] = {}
+        nearest: dict[str, str | None] = {}
         packages: dict[str, TsPackage | None] = {}
 
         def directory_for(path: str) -> TsDirectory:
@@ -31,17 +33,36 @@ class TypeScriptLinker(Linker[TsModule, TsDirectory | TsPackage]):
                     parent_directory.subdirectory_ids.append(directories[path].id)
             return directories[path]
 
+        def nearest_manifest(path: str) -> str | None:
+            if path in nearest:
+                return nearest[path]
+            manifest = posixpath.join(path, "package.json") if path else "package.json"
+            found = None
+            if os.path.isfile(os.path.join(context.base_path, manifest)):
+                manifests[path] = self._read_package(manifest, path, context)
+                found = path
+            elif path and posixpath.basename(path) != "node_modules":
+                found = nearest_manifest(posixpath.dirname(path))
+            nearest[path] = found
+            return found
+
         def package_for(path: str) -> TsPackage | None:
             if path in packages:
                 return packages[path]
-            manifest = posixpath.join(path, "package.json") if path else "package.json"
-            package = None
-            if os.path.isfile(os.path.join(context.base_path, manifest)):
-                package = self._read_package(manifest, path, context)
-            elif path and posixpath.basename(path) != "node_modules":
-                package = package_for(posixpath.dirname(path))
-            packages[path] = package
-            return package
+            first = nearest_manifest(path)
+            owner = None
+            current = first
+            while current is not None:
+                if manifests[current].name:
+                    owner = manifests[current]
+                    break
+                if not current or posixpath.basename(current) == "node_modules":
+                    break
+                current = nearest_manifest(posixpath.dirname(current))
+            if owner is None and first is not None:
+                owner = manifests[first]
+            packages[path] = owner
+            return owner
 
         for module in sorted(nodes, key=lambda m: m.path):
             if not isinstance(module, TsModule):
@@ -63,6 +84,12 @@ class TypeScriptLinker(Linker[TsModule, TsDirectory | TsPackage]):
                 directory.package_id = package.id
                 if posixpath.dirname(package.path) == path:
                     package.directory_id = directory.id
+
+        owners = {id(p) for p in packages.values() if p is not None}
+        for path, manifest in manifests.items():
+            if id(manifest) not in owners and path in directories:
+                directories[path].manifest_path = manifest.path
+                directories[path].module_type = manifest.module_type
 
         found = sorted(
             {id(p): p for p in packages.values() if p is not None}.values(),

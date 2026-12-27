@@ -12,6 +12,8 @@ class TsDirectory(Node):
     module_ids: list[SymbolID] = field(default_factory=list)
     index_module_ids: list[SymbolID] = field(default_factory=list)
     package_id: SymbolID | None = None
+    manifest_path: str | None = None
+    module_type: str | None = None
 
 
 @dataclass(kw_only=True)
