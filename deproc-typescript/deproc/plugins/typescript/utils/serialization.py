@@ -103,7 +103,8 @@ def _identity(entity: Entity) -> tuple[str, str, str] | None:
             "IMPORT",
         )
     if isinstance(entity, TsExport):
-        return entity.exported_name or "*", entity.fqn, "EXPORT"
+        name = "*" if entity.exported_name is None else entity.exported_name
+        return name, entity.fqn, "EXPORT"
     if isinstance(entity, TsEnumMember):
         return entity.name, entity.fqn, "ENUM_MEMBER"
     if isinstance(

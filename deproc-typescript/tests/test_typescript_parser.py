@@ -992,3 +992,65 @@ class TestSeventhReviewFindings:
         module, ctx = _parse(tmp_path, "b.js", content)
         assert sorted(e.exported_name for e in _of(ctx, TsExport)) == ["bar", "foo"]
         assert module.module_kind == "cjs"
+
+
+class TestCodeRabbitFifthRound:
+    def test_empty_bracket_export_name_is_not_a_star_export(self, tmp_path):
+        _, ctx = _parse(tmp_path, "e.js", "exports[''] = 1;\nexport * from './x';\n")
+        fqns = sorted(entity_fqn(e) for e in _of(ctx, TsExport))
+        assert len(set(fqns)) == 2
+
+    def test_require_in_a_computed_method_name_is_a_dependency(self, tmp_path):
+        content = "class C { [require('dep').name](require) { require('inner'); } }\n"
+        _, ctx = _parse(tmp_path, "c.js", content)
+        assert [i.specifier for i in _of(ctx, TsImport)] == ["dep"]
+
+    def test_bracket_notation_module_exports_object(self, tmp_path):
+        content = "module['exports']['foo'] = 1;\nmodule['exports'] = bar;\n"
+        _, ctx = _parse(tmp_path, "m.js", content)
+        assert sorted(e.exported_name for e in _of(ctx, TsExport)) == ["export=", "foo"]
+
+    def test_chain_continues_through_a_local_alias(self, tmp_path):
+        _, ctx = _parse(tmp_path, "a.js", "exports.a = local = exports.b = 1;\n")
+        exports = {e.exported_name: e for e in _of(ctx, TsExport)}
+        assert sorted(exports) == ["a", "b"]
+        assert exports["a"].value_range == exports["b"].value_range
+
+
+class TestEighthReviewFindings:
+    def test_void_placeholders_yield_to_real_assignments(self, tmp_path):
+        content = (
+            "exports.z = exports.y = exports.x = void 0;\n"
+            "exports.foo = void 0;\n"
+            "function foo() {}\n"
+            "exports.foo = foo;\n"
+            "exports.z = 1;\n"
+        )
+        _, ctx = _parse(tmp_path, "t.js", content)
+        exports = [e.exported_name for e in _of(ctx, TsExport)]
+        assert sorted(exports) == ["foo", "x", "y", "z"]
+        by_name = {e.exported_name: e for e in _of(ctx, TsExport)}
+        assert by_name["foo"].local_name == "foo"
+        assert by_name["z"].value_range.lineno == 5
+
+    def test_global_block_inside_an_ambient_module(self, tmp_path):
+        content = (
+            'declare module "acme-buffer" {\n'
+            "  global { interface AcmeBufferConstructor { x: number } }\n"
+            "  export const y: number;\n"
+            "}\n"
+        )
+        module, ctx = _parse(tmp_path, "a.d.ts", content)
+        assert "acme-buffer.global.AcmeBufferConstructor" in _by_fqn(ctx, TsInterface)
+        assert "acme-buffer.y" in _by_fqn(ctx, TsVariable)
+        assert not module.has_syntax_errors
+
+    def test_anonymous_default_function_signature(self, tmp_path):
+        content = "export default function (a?: string): number;\n"
+        module, ctx = _parse(tmp_path, "b.d.ts", content)
+        (function,) = _of(ctx, TsFunction)
+        (export,) = _of(ctx, TsExport)
+        assert (function.name, function.has_body) == ("default", False)
+        assert (export.exported_name, export.target_id) == ("default", function.id)
+        assert function.signature is not None
+        assert not module.has_syntax_errors
