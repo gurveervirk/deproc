@@ -9,37 +9,37 @@ from ..parser.models import (
     Annotation,
     SimpleBinding,
     SourceRange,
-    TsClass,
-    TsEnum,
-    TsEnumMember,
-    TsExport,
-    TsFunction,
-    TsImport,
-    TsInterface,
-    TsModule,
-    TsNamespace,
-    TsProperty,
-    TsTypeAlias,
-    TsVariable,
+    TypeScriptClass,
+    TypeScriptEnum,
+    TypeScriptEnumMember,
+    TypeScriptExport,
+    TypeScriptFunction,
+    TypeScriptImport,
+    TypeScriptInterface,
+    TypeScriptModule,
+    TypeScriptNamespace,
+    TypeScriptProperty,
+    TypeScriptTypeAlias,
+    TypeScriptVariable,
 )
 
 TYPE_TO_CLASS: dict[str, type[Entity]] = {
-    "TS_MODULE": TsModule,
-    "CLASS": TsClass,
-    "INTERFACE": TsInterface,
-    "ENUM": TsEnum,
-    "ENUM_MEMBER": TsEnumMember,
-    "TYPE_ALIAS": TsTypeAlias,
-    "NAMESPACE": TsNamespace,
-    "FUNCTION": TsFunction,
-    "METHOD": TsFunction,
-    "CONSTRUCTOR": TsFunction,
-    "GETTER": TsFunction,
-    "SETTER": TsFunction,
-    "VARIABLE": TsVariable,
-    "PROPERTY": TsProperty,
-    "IMPORT": TsImport,
-    "EXPORT": TsExport,
+    "TYPESCRIPT_MODULE": TypeScriptModule,
+    "CLASS": TypeScriptClass,
+    "INTERFACE": TypeScriptInterface,
+    "ENUM": TypeScriptEnum,
+    "ENUM_MEMBER": TypeScriptEnumMember,
+    "TYPE_ALIAS": TypeScriptTypeAlias,
+    "NAMESPACE": TypeScriptNamespace,
+    "FUNCTION": TypeScriptFunction,
+    "METHOD": TypeScriptFunction,
+    "CONSTRUCTOR": TypeScriptFunction,
+    "GETTER": TypeScriptFunction,
+    "SETTER": TypeScriptFunction,
+    "VARIABLE": TypeScriptVariable,
+    "PROPERTY": TypeScriptProperty,
+    "IMPORT": TypeScriptImport,
+    "EXPORT": TypeScriptExport,
     "TS_DIRECTORY": TsDirectory,
     "NPM_PACKAGE": TsPackage,
 }
@@ -94,29 +94,36 @@ def _decode(name: str, value: Any) -> Any:
 
 
 def _identity(entity: Entity) -> tuple[str, str, str] | None:
-    if isinstance(entity, TsModule):
-        return entity.fqn.rsplit("/", 1)[-1], entity.fqn, "TS_MODULE"
+    if isinstance(entity, TypeScriptModule):
+        return entity.fqn.rsplit("/", 1)[-1], entity.fqn, "TYPESCRIPT_MODULE"
     if isinstance(entity, TsDirectory):
         return entity.name, entity.fqn, "TS_DIRECTORY"
     if isinstance(entity, TsPackage):
         return entity.name or entity.fqn, entity.fqn, "NPM_PACKAGE"
-    if isinstance(entity, TsVariable | TsProperty):
+    if isinstance(entity, TypeScriptVariable | TypeScriptProperty):
         binding = entity.variable_binding
         if not isinstance(binding, SimpleBinding):
             return None
         return binding.name, binding.fqn, entity.type
-    if isinstance(entity, TsImport):
+    if isinstance(entity, TypeScriptImport):
         return (
             entity.local_name or entity.specifier,
             entity.fqn or entity.specifier,
             "IMPORT",
         )
-    if isinstance(entity, TsExport):
-        return entity.exported_name or "*", entity.fqn, "EXPORT"
-    if isinstance(entity, TsEnumMember):
+    if isinstance(entity, TypeScriptExport):
+        name = "*" if entity.exported_name is None else entity.exported_name
+        return name, entity.fqn, "EXPORT"
+    if isinstance(entity, TypeScriptEnumMember):
         return entity.name, entity.fqn, "ENUM_MEMBER"
     if isinstance(
-        entity, TsClass | TsInterface | TsEnum | TsTypeAlias | TsNamespace | TsFunction
+        entity,
+        TypeScriptClass
+        | TypeScriptInterface
+        | TypeScriptEnum
+        | TypeScriptTypeAlias
+        | TypeScriptNamespace
+        | TypeScriptFunction,
     ):
         return entity.name, entity.fqn, entity.type
     return None
@@ -153,7 +160,13 @@ def entity_to_record(
         _flat_range(metadata, "return_type_", signature.return_type_range)
     _flat_range(metadata, "type_annotation_", getattr(entity, "type_annotation", None))
     if (
-        isinstance(entity, TsClass | TsInterface | TsFunction | TsProperty)
+        isinstance(
+            entity,
+            TypeScriptClass
+            | TypeScriptInterface
+            | TypeScriptFunction
+            | TypeScriptProperty,
+        )
         and entity.annotations
     ):
         metadata["annotations"] = [a.name for a in entity.annotations]

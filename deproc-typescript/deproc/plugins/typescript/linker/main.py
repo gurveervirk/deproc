@@ -5,13 +5,13 @@ import posixpath
 from deproc.core.context import Context
 from deproc.core.interfaces import Linker
 
-from ..parser.models import TsModule
+from ..parser.models import TypeScriptModule
 from .models import TsDirectory, TsPackage
 
 
-class TypeScriptLinker(Linker[TsModule, TsDirectory | TsPackage]):
+class TypeScriptLinker(Linker[TypeScriptModule, TsDirectory | TsPackage]):
     def link_files(
-        self, nodes: list[TsModule], context: Context
+        self, nodes: list[TypeScriptModule], context: Context
     ) -> list[TsDirectory | TsPackage]:
         directories: dict[str, TsDirectory] = {}
         manifests: dict[str, TsPackage] = {}
@@ -65,7 +65,7 @@ class TypeScriptLinker(Linker[TsModule, TsDirectory | TsPackage]):
             return owner
 
         for module in sorted(nodes, key=lambda m: m.path):
-            if not isinstance(module, TsModule):
+            if not isinstance(module, TypeScriptModule):
                 continue
             parent = posixpath.dirname(module.path)
             if parent:
