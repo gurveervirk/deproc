@@ -11,18 +11,18 @@ from .models import (
     Annotation,
     SimpleBinding,
     SourceRange,
-    TsClass,
-    TsEnum,
-    TsEnumMember,
-    TsExport,
-    TsFunction,
-    TsImport,
-    TsInterface,
-    TsModule,
-    TsNamespace,
-    TsProperty,
-    TsTypeAlias,
-    TsVariable,
+    TypeScriptClass,
+    TypeScriptEnum,
+    TypeScriptEnumMember,
+    TypeScriptExport,
+    TypeScriptFunction,
+    TypeScriptImport,
+    TypeScriptInterface,
+    TypeScriptModule,
+    TypeScriptNamespace,
+    TypeScriptProperty,
+    TypeScriptTypeAlias,
+    TypeScriptVariable,
 )
 from .utils.tree_sitter_typescript import (
     create_source_range,
@@ -226,7 +226,7 @@ class TypeScriptSourceParser(SourceParser):
             tuple[SymbolID, str | None], tuple[_Scope, Node, str, Node]
         ] = {}
 
-    def parse_file(self, path: str, context: Context) -> TsModule:
+    def parse_file(self, path: str, context: Context) -> TypeScriptModule:
         if not os.path.exists(path):
             raise FileNotFoundError(f"File not found: {path}")
         dialect = dialect_for_path(path)
@@ -241,7 +241,7 @@ class TypeScriptSourceParser(SourceParser):
 
         relative_path = os.path.relpath(path, context.base_path).replace("\\", "/")
         lowered = path.lower()
-        module = TsModule(
+        module = TypeScriptModule(
             fqn=module_fqn_for_path(relative_path),
             path=relative_path,
             source_root_id=context.source_root_id,
@@ -394,7 +394,7 @@ class TypeScriptSourceParser(SourceParser):
         operands = [c for c in node.named_children if c.type != "comment"]
         local, target = [*operands, None, None][:2]
         name = node_text(local)
-        entity = TsImport(
+        entity = TypeScriptImport(
             parent_id=scope.entity_id,
             source_range=self._sr(node),
             fqn=f"{scope.fqn}.{name}",
@@ -466,7 +466,7 @@ class TypeScriptSourceParser(SourceParser):
         is_type_only: bool = False,
         source_range: SourceRange | None = None,
     ) -> None:
-        export = TsExport(
+        export = TypeScriptExport(
             parent_id=scope.entity_id,
             fqn=f"{scope.fqn}.{'*' if exported_name is None else exported_name}",
             source_range=source_range or self._sr(node),
@@ -492,7 +492,7 @@ class TypeScriptSourceParser(SourceParser):
         local_name: str | None = None,
         is_type_only: bool = False,
     ) -> None:
-        entity = TsImport(
+        entity = TypeScriptImport(
             parent_id=scope.entity_id,
             source_range=self._sr(node),
             fqn=f"{scope.fqn}.{local_name}" if local_name else None,
@@ -716,7 +716,7 @@ class TypeScriptSourceParser(SourceParser):
         local = next(c for c in declaration.named_children if c.type != "comment")
         name = node_text(local)
         following = node.next_named_sibling or node
-        entity = TsImport(
+        entity = TypeScriptImport(
             parent_id=scope.entity_id,
             source_range=self._span(node, following),
             fqn=f"{scope.fqn}.{name}",
@@ -748,7 +748,7 @@ class TypeScriptSourceParser(SourceParser):
         type_parameters = next(
             (c for c in error.named_children if c.type == "type_parameters"), None
         )
-        function = TsFunction(
+        function = TypeScriptFunction(
             name="default",
             fqn=f"{scope.fqn}.default",
             parent_id=scope.entity_id,
@@ -1108,7 +1108,7 @@ class TypeScriptSourceParser(SourceParser):
                         if self._context
                         else None
                     )
-                    if isinstance(imported, TsImport) and imported.local_name:
+                    if isinstance(imported, TypeScriptImport) and imported.local_name:
                         results.append((imported.local_name, import_id))
                 identifiers = [
                     ident
@@ -1121,7 +1121,7 @@ class TypeScriptSourceParser(SourceParser):
                 single = name_node is not None and name_node.type == "identifier"
             for ident in identifiers:
                 name = node_text(ident)
-                variable = TsVariable(
+                variable = TypeScriptVariable(
                     parent_id=scope.entity_id,
                     source_range=self._sr(declarator if single else ident),
                     variable_binding=SimpleBinding(
@@ -1156,7 +1156,7 @@ class TypeScriptSourceParser(SourceParser):
         )
         if entity_type in ("METHOD", "CONSTRUCTOR", "GETTER", "SETTER"):
             entity_type = self._member_kind(node, name, entity_type)
-        function = TsFunction(
+        function = TypeScriptFunction(
             name=name,
             fqn=f"{scope.fqn}.{name}",
             parent_id=scope.entity_id,
@@ -1227,7 +1227,7 @@ class TypeScriptSourceParser(SourceParser):
                     implements = [self._type_name(t) for t in clause.named_children]
                 elif extends is None:
                     extends = node_text(clause)
-        cls = TsClass(
+        cls = TypeScriptClass(
             name=name,
             fqn=fqn,
             parent_id=scope.entity_id,
@@ -1257,7 +1257,9 @@ class TypeScriptSourceParser(SourceParser):
         )
         return node_text(modifier) if modifier is not None else "public"
 
-    def _class_members(self, body: Node, cls: TsClass, fqn: str, ambient: bool) -> None:
+    def _class_members(
+        self, body: Node, cls: TypeScriptClass, fqn: str, ambient: bool
+    ) -> None:
         member_scope = _Scope(fqn=fqn, entity_id=cls.id)
         pending: list[Annotation] = []
         for member in body.named_children:
@@ -1291,7 +1293,7 @@ class TypeScriptSourceParser(SourceParser):
                     if self._context
                     else None
                 )
-                if isinstance(function, TsFunction):
+                if isinstance(function, TypeScriptFunction):
                     function.is_abstract = has_token(
                         member, "abstract"
                     ) or member.type.startswith("abstract")
@@ -1312,7 +1314,7 @@ class TypeScriptSourceParser(SourceParser):
         name = name_value(name_node)
         type_node = node.child_by_field_name("type")
         value = node.child_by_field_name("value")
-        prop = TsProperty(
+        prop = TypeScriptProperty(
             parent_id=scope.entity_id,
             source_range=self._sr(node),
             variable_binding=SimpleBinding(name=name, fqn=f"{scope.fqn}.{name}"),
@@ -1330,7 +1332,7 @@ class TypeScriptSourceParser(SourceParser):
     def _method(
         self,
         node: Node,
-        cls: TsClass,
+        cls: TypeScriptClass,
         scope: _Scope,
         ambient: bool,
         leading: list[Annotation],
@@ -1338,13 +1340,13 @@ class TypeScriptSourceParser(SourceParser):
         name_node = node.child_by_field_name("name")
         _, entity_id = self._function(node, scope, ambient, entity_type="METHOD")
         method = self._context.entity_registry.get(entity_id) if self._context else None
-        if isinstance(method, TsFunction):
+        if isinstance(method, TypeScriptFunction):
             method.is_static = has_token(node, "static")
             method.is_optional = has_token(node, "?")
             method.visibility = self._visibility(node, name_node)
             method.annotations = [*leading, *self._decorators(node)]
         cls.method_ids.append(entity_id)
-        if not isinstance(method, TsFunction) or method.type != "CONSTRUCTOR":
+        if not isinstance(method, TypeScriptFunction) or method.type != "CONSTRUCTOR":
             return
         parameters = node.child_by_field_name("parameters")
         for param in parameters.named_children if parameters is not None else []:
@@ -1358,7 +1360,7 @@ class TypeScriptSourceParser(SourceParser):
             if pattern is None or pattern.type != "identifier":
                 continue
             param_type = param.child_by_field_name("type")
-            prop = TsProperty(
+            prop = TypeScriptProperty(
                 parent_id=cls.id,
                 source_range=self._sr(param),
                 variable_binding=SimpleBinding(
@@ -1382,7 +1384,7 @@ class TypeScriptSourceParser(SourceParser):
         extends_clause = next(
             (c for c in node.named_children if c.type == "extends_type_clause"), None
         )
-        iface = TsInterface(
+        iface = TypeScriptInterface(
             name=name,
             fqn=fqn,
             parent_id=scope.entity_id,
@@ -1414,7 +1416,7 @@ class TypeScriptSourceParser(SourceParser):
                     if self._context
                     else None
                 )
-                if isinstance(function, TsFunction):
+                if isinstance(function, TypeScriptFunction):
                     function.is_optional = has_token(member, "?")
                 iface.method_ids.append(entity_id)
         scope.types.append(self._add(iface).id)
@@ -1423,7 +1425,7 @@ class TypeScriptSourceParser(SourceParser):
     def _enum(self, node: Node, scope: _Scope, ambient: bool) -> tuple[str, SymbolID]:
         name = node_text(node.child_by_field_name("name"))
         fqn = f"{scope.fqn}.{name}"
-        enum = TsEnum(
+        enum = TypeScriptEnum(
             name=name,
             fqn=fqn,
             parent_id=scope.entity_id,
@@ -1443,7 +1445,7 @@ class TypeScriptSourceParser(SourceParser):
                 value = None
             else:
                 continue
-            entity = TsEnumMember(
+            entity = TypeScriptEnumMember(
                 name=member_name,
                 fqn=f"{fqn}.{member_name}",
                 parent_id=enum.id,
@@ -1459,7 +1461,7 @@ class TypeScriptSourceParser(SourceParser):
     ) -> tuple[str, SymbolID]:
         name = node_text(node.child_by_field_name("name"))
         value = node.child_by_field_name("value")
-        alias = TsTypeAlias(
+        alias = TypeScriptTypeAlias(
             name=name,
             fqn=f"{scope.fqn}.{name}",
             parent_id=scope.entity_id,
@@ -1488,7 +1490,7 @@ class TypeScriptSourceParser(SourceParser):
                 fqn = module_fqn_for_path(target)
                 if dialect_for_path(target) is None and fqn.endswith("/index"):
                     fqn = fqn[: -len("/index")]
-            namespace = TsNamespace(
+            namespace = TypeScriptNamespace(
                 name=module_name,
                 fqn=fqn,
                 parent_id=scope.entity_id,
@@ -1513,7 +1515,7 @@ class TypeScriptSourceParser(SourceParser):
         scope: _Scope,
         ambient: bool,
     ) -> tuple[str, SymbolID]:
-        namespace = TsNamespace(
+        namespace = TypeScriptNamespace(
             name=parts[0],
             fqn=f"{scope.fqn}.{parts[0]}",
             parent_id=scope.entity_id,
@@ -1532,7 +1534,7 @@ class TypeScriptSourceParser(SourceParser):
         return parts[0], namespace.id
 
     def _fill_namespace(
-        self, namespace: TsNamespace, body: Node | None, ambient: bool
+        self, namespace: TypeScriptNamespace, body: Node | None, ambient: bool
     ) -> None:
         inner = _Scope(fqn=namespace.fqn, entity_id=namespace.id)
         if body is not None:

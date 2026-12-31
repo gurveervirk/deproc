@@ -16,23 +16,23 @@ from deproc.core.interfaces.parser.models import (
 __all__ = [
     "Annotation",
     "SimpleBinding",
-    "TsClass",
-    "TsEnum",
-    "TsEnumMember",
-    "TsExport",
-    "TsFunction",
-    "TsImport",
-    "TsInterface",
-    "TsModule",
-    "TsNamespace",
-    "TsProperty",
-    "TsTypeAlias",
-    "TsVariable",
+    "TypeScriptClass",
+    "TypeScriptEnum",
+    "TypeScriptEnumMember",
+    "TypeScriptExport",
+    "TypeScriptFunction",
+    "TypeScriptImport",
+    "TypeScriptInterface",
+    "TypeScriptModule",
+    "TypeScriptNamespace",
+    "TypeScriptProperty",
+    "TypeScriptTypeAlias",
+    "TypeScriptVariable",
 ]
 
 
 @dataclass(kw_only=True)
-class TsModule(SourceFile):
+class TypeScriptModule(SourceFile):
     fqn: str
     dialect: str
     is_declaration_file: bool = False
@@ -42,7 +42,7 @@ class TsModule(SourceFile):
 
 
 @dataclass(kw_only=True)
-class TsClass(TypeDefinition):
+class TypeScriptClass(TypeDefinition):
     type: str = field(default="CLASS")
     is_abstract: bool = False
     is_ambient: bool = False
@@ -52,7 +52,7 @@ class TsClass(TypeDefinition):
 
 
 @dataclass(kw_only=True)
-class TsInterface(TypeDefinition):
+class TypeScriptInterface(TypeDefinition):
     type: str = field(default="INTERFACE")
     is_ambient: bool = False
     extends: list[str] = field(default_factory=list)
@@ -60,7 +60,7 @@ class TsInterface(TypeDefinition):
 
 
 @dataclass(kw_only=True)
-class TsEnum(TypeDefinition):
+class TypeScriptEnum(TypeDefinition):
     type: str = field(default="ENUM")
     is_const: bool = False
     is_ambient: bool = False
@@ -68,7 +68,7 @@ class TsEnum(TypeDefinition):
 
 
 @dataclass(kw_only=True)
-class TsEnumMember(Entity):
+class TypeScriptEnumMember(Entity):
     name: str
     fqn: str
     source_range: SourceRange
@@ -76,7 +76,7 @@ class TsEnumMember(Entity):
 
 
 @dataclass(kw_only=True)
-class TsTypeAlias(TypeDefinition):
+class TypeScriptTypeAlias(TypeDefinition):
     type: str = field(default="TYPE_ALIAS")
     is_ambient: bool = False
     type_parameters: list[str] = field(default_factory=list)
@@ -84,7 +84,7 @@ class TsTypeAlias(TypeDefinition):
 
 
 @dataclass(kw_only=True)
-class TsNamespace(TypeDefinition):
+class TypeScriptNamespace(TypeDefinition):
     type: str = field(default="NAMESPACE")
     is_ambient: bool = False
     is_ambient_module: bool = False
@@ -95,7 +95,7 @@ class TsNamespace(TypeDefinition):
 
 
 @dataclass(kw_only=True)
-class TsFunction(FunctionLike):
+class TypeScriptFunction(FunctionLike):
     is_async: bool = False
     is_generator: bool = False
     is_static: bool = False
@@ -109,12 +109,12 @@ class TsFunction(FunctionLike):
 
 
 @dataclass(kw_only=True)
-class TsVariable(VariableDeclaration):
+class TypeScriptVariable(VariableDeclaration):
     is_ambient: bool = False
 
 
 @dataclass(kw_only=True)
-class TsProperty(VariableDeclaration):
+class TypeScriptProperty(VariableDeclaration):
     type: str = field(default="PROPERTY")
     visibility: str | None = None
     is_static: bool = False
@@ -125,7 +125,7 @@ class TsProperty(VariableDeclaration):
 
 
 @dataclass(kw_only=True)
-class TsImport(ImportStatement):
+class TypeScriptImport(ImportStatement):
     type: str = field(default="IMPORT")
     fqn: str | None = None
     specifier: str
@@ -136,7 +136,7 @@ class TsImport(ImportStatement):
 
 
 @dataclass(kw_only=True)
-class TsExport(Entity):
+class TypeScriptExport(Entity):
     fqn: str
     source_range: SourceRange
     export_kind: str

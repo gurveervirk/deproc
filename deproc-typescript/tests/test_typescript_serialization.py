@@ -4,7 +4,7 @@ import json
 import pytest
 from deproc.core.context import Context
 from deproc.plugins.typescript import TypeScriptSourceParser
-from deproc.plugins.typescript.parser.models import TsModule
+from deproc.plugins.typescript.parser.models import TypeScriptModule
 from deproc.plugins.typescript.utils.serialization import (
     TYPE_TO_CLASS,
     entity_to_record,
@@ -47,7 +47,7 @@ def entities(tmp_path):
 
 def _comparable(entity):
     values = dataclasses.asdict(entity)
-    if isinstance(entity, TsModule):
+    if isinstance(entity, TypeScriptModule):
         values["source"] = ""
     return values
 
@@ -73,7 +73,7 @@ def test_record_fields_follow_the_shared_conventions(entities):
     for entity in entities:
         record = entity_to_record(entity)
         by_type.setdefault(record["type"], []).append(record)
-    module = by_type["TS_MODULE"][0]
+    module = by_type["TYPESCRIPT_MODULE"][0]
     assert module["full_path"] == "src/invoice"
     assert module["name"] == "invoice"
     module_meta = json.loads(module["metadata_json"])
