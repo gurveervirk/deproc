@@ -25,7 +25,7 @@ jobs:
           TAG_NAME: ${{ github.ref_name }}
         run: |
           case "$TAG_NAME" in
-            deproc-core-v*|deproc-python-v*|deproc-java-v*|deproc-utils-tree-sitter-v*|deproc-utils-python-env-v*)
+            deproc-core-v*|deproc-python-v*|deproc-java-v*|deproc-typescript-v*|deproc-utils-tree-sitter-v*|deproc-utils-python-env-v*)
               ;;
             *)
               echo "Unsupported package tag: $TAG_NAME" >&2
