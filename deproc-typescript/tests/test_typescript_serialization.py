@@ -4,7 +4,7 @@ import json
 import pytest
 from deproc.core.context import Context
 from deproc.plugins.typescript import TypeScriptLinker, TypeScriptSourceParser
-from deproc.plugins.typescript.linker.models import TsPackage
+from deproc.plugins.typescript.linker.models import TypeScriptPackage
 from deproc.plugins.typescript.parser.models import TypeScriptModule
 from deproc.plugins.typescript.utils.serialization import (
     TYPE_TO_CLASS,
@@ -109,7 +109,7 @@ def test_record_fields_follow_the_shared_conventions(entities):
     (package,) = by_type["NPM_PACKAGE"]
     assert (package["name"], package["full_path"]) == ("acme-app", "acme-app")
     assert json.loads(package["metadata_json"])["exports"] == {".": "./src/invoice.js"}
-    (directory,) = by_type["TS_DIRECTORY"]
+    (directory,) = by_type["TYPESCRIPT_DIRECTORY"]
     assert (directory["name"], directory["full_path"]) == ("src", "src")
 
     names = {(r["type"], r["full_path"]) for rs in by_type.values() for r in rs}
@@ -147,7 +147,7 @@ def test_exports_map_round_trips_verbatim(tmp_path):
     (package,) = [
         e
         for e in TypeScriptLinker().link_files([module], ctx)
-        if isinstance(e, TsPackage)
+        if isinstance(e, TypeScriptPackage)
     ]
     record = entity_to_record(package)
     assert record is not None

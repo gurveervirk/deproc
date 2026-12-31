@@ -5,7 +5,7 @@ from deproc.core.interfaces.parser.models import Node, SymbolID
 
 
 @dataclass(kw_only=True)
-class TsDirectory(Node):
+class TypeScriptDirectory(Node):
     fqn: str
     name: str
     subdirectory_ids: list[SymbolID] = field(default_factory=list)
@@ -22,7 +22,7 @@ class TsDirectory(Node):
 
 
 @dataclass(kw_only=True)
-class TsPackage(Node):
+class TypeScriptPackage(Node):
     fqn: str
     name: str | None = None
     version: str | None = None

@@ -2,7 +2,10 @@ import json
 
 from deproc.core.context import Context
 from deproc.plugins.typescript import TypeScriptLinker, TypeScriptSourceParser
-from deproc.plugins.typescript.linker.models import TsDirectory, TsPackage
+from deproc.plugins.typescript.linker.models import (
+    TypeScriptDirectory,
+    TypeScriptPackage,
+)
 from deproc.plugins.typescript.utils.serialization import (
     entity_to_record,
     record_to_entity,
@@ -47,7 +50,7 @@ def test_directory_tree(tmp_path):
         "main.ts": "export {};\n",
     }
     ctx, modules, roots = _link(tmp_path, files)
-    dirs = _of(ctx, TsDirectory)
+    dirs = _of(ctx, TypeScriptDirectory)
     assert set(dirs) == {"src", "src/billing", "lib"}
     assert dirs["src/billing"].parent_id == dirs["src"].id
     assert dirs["src"].parent_id is None
@@ -64,7 +67,10 @@ def test_directory_tree(tmp_path):
         _module(modules, "src/billing/index.ts").id
     ]
     assert dirs["src"].module_ids == [_module(modules, "src/app.ts").id]
-    assert [r.fqn for r in roots if isinstance(r, TsDirectory)] == ["lib", "src"]
+    assert [r.fqn for r in roots if isinstance(r, TypeScriptDirectory)] == [
+        "lib",
+        "src",
+    ]
     assert not any(
         d.module_ids == [_module(modules, "main.ts").id] for d in dirs.values()
     )
@@ -91,7 +97,7 @@ def test_packages_own_their_modules(tmp_path):
         "node_modules/@acme/shipping/t.d.ts": "export declare const ship: number;\n",
     }
     ctx, modules, roots = _link(tmp_path, files)
-    packages = _of(ctx, TsPackage)
+    packages = _of(ctx, TypeScriptPackage)
     assert set(packages) == {"acme-app", "acme-billing", "@acme/shipping"}
     app = packages["acme-app"]
     assert (app.path, app.version, app.module_type) == (
@@ -110,13 +116,13 @@ def test_packages_own_their_modules(tmp_path):
         _module(modules, "node_modules/acme-billing/lib/index.d.ts").id
     ]
     assert packages["@acme/shipping"].typings == "t.d.ts"
-    dirs = _of(ctx, TsDirectory)
+    dirs = _of(ctx, TypeScriptDirectory)
     assert dirs["node_modules/acme-billing"].package_id == billing.id
     assert dirs["node_modules/acme-billing/lib"].package_id == billing.id
     assert billing.directory_id == dirs["node_modules/acme-billing"].id
     assert dirs["src"].package_id == app.id
     assert app.directory_id is None
-    assert {p.fqn for p in roots if isinstance(p, TsPackage)} == set(packages)
+    assert {p.fqn for p in roots if isinstance(p, TypeScriptPackage)} == set(packages)
 
 
 def test_node_modules_contents_do_not_belong_to_the_project_package(tmp_path):
@@ -126,8 +132,8 @@ def test_node_modules_contents_do_not_belong_to_the_project_package(tmp_path):
         "node_modules/@acme/bare.d.ts": "export {};\n",
     }
     ctx, _, _ = _link(tmp_path, files)
-    assert _of(ctx, TsPackage) == {}
-    dirs = _of(ctx, TsDirectory)
+    assert _of(ctx, TypeScriptPackage) == {}
+    dirs = _of(ctx, TypeScriptDirectory)
     assert dirs["node_modules"].package_id is None
     assert dirs["node_modules/@acme"].package_id is None
 
@@ -135,7 +141,7 @@ def test_node_modules_contents_do_not_belong_to_the_project_package(tmp_path):
 def test_invalid_package_json_is_recorded_without_raising(tmp_path):
     files = {"package.json": "{ not json", "a.ts": "export {};\n"}
     ctx, modules, _ = _link(tmp_path, files)
-    (package,) = _of(ctx, TsPackage).values()
+    (package,) = _of(ctx, TypeScriptPackage).values()
     assert not package.is_valid
     assert package.name is None
     assert package.fqn == "."
@@ -145,7 +151,7 @@ def test_invalid_package_json_is_recorded_without_raising(tmp_path):
 def test_unnamed_package_uses_its_directory(tmp_path):
     files = {"tools/package.json": {"private": True}, "tools/run.ts": "export {};\n"}
     ctx, _, _ = _link(tmp_path, files)
-    (package,) = _of(ctx, TsPackage).values()
+    (package,) = _of(ctx, TypeScriptPackage).values()
     assert (package.fqn, package.name, package.is_valid) == ("tools", None, True)
 
 
@@ -155,7 +161,7 @@ def test_only_package_json_files_above_given_modules_are_read(tmp_path):
         "src/a.ts": "export {};\n",
     }
     ctx, _, _ = _link(tmp_path, files)
-    assert _of(ctx, TsPackage) == {}
+    assert _of(ctx, TypeScriptPackage) == {}
 
 
 def test_ids_are_deterministic_root_scoped_and_distinct(tmp_path):
@@ -169,15 +175,15 @@ def test_ids_are_deterministic_root_scoped_and_distinct(tmp_path):
     ids = lambda ctx: {e.id for e in ctx.entity_registry.values()}  # noqa: E731
     assert ids(first) == ids(second)
     assert ids(first).isdisjoint(ids(other))
-    package = _of(first, TsPackage)["acme"]
-    directory = _of(first, TsDirectory)["node_modules/acme"]
+    package = _of(first, TypeScriptPackage)["acme"]
+    directory = _of(first, TypeScriptDirectory)["node_modules/acme"]
     assert package.id != directory.id
 
 
 def test_too_deeply_nested_package_json_is_invalid(tmp_path):
     files = {"package.json": "[" * 100_000 + "]" * 100_000, "a.ts": "export {};\n"}
     ctx, _, _ = _link(tmp_path, files)
-    (package,) = _of(ctx, TsPackage).values()
+    (package,) = _of(ctx, TypeScriptPackage).values()
     assert not package.is_valid
 
 
@@ -186,14 +192,14 @@ def test_package_json_with_a_byte_order_mark_is_read(tmp_path):
         b'\xef\xbb\xbf{"name": "acme", "types": "./a.d.ts"}'
     )
     ctx, _, _ = _link(tmp_path, {"a.ts": "export {};\n"})
-    (package,) = _of(ctx, TsPackage).values()
+    (package,) = _of(ctx, TypeScriptPackage).values()
     assert (package.is_valid, package.name, package.types) == (True, "acme", "./a.d.ts")
 
 
 def test_modules_point_to_their_directory(tmp_path):
     files = {"src/billing/invoice.ts": "export {};\n", "main.ts": "export {};\n"}
     ctx, modules, _ = _link(tmp_path, files)
-    dirs = _of(ctx, TsDirectory)
+    dirs = _of(ctx, TypeScriptDirectory)
     assert (
         _module(modules, "src/billing/invoice.ts").parent_id == dirs["src/billing"].id
     )
@@ -203,7 +209,7 @@ def test_modules_point_to_their_directory(tmp_path):
 def test_only_directory_index_files_are_index_modules(tmp_path):
     files = {"src/a/index.ts": "export {};\n", "src/b/index.mts": "export {};\n"}
     ctx, modules, _ = _link(tmp_path, files)
-    dirs = _of(ctx, TsDirectory)
+    dirs = _of(ctx, TypeScriptDirectory)
     assert dirs["src/a"].index_module_ids == [_module(modules, "src/a/index.ts").id]
     assert dirs["src/b"].index_module_ids == []
 
@@ -217,10 +223,10 @@ def test_nameless_manifests_inside_a_package_are_format_scopes(tmp_path):
         "node_modules/acme/dist/cjs/index.js": "exports.a = 1;\n",
     }
     ctx, modules, _ = _link(tmp_path, files)
-    (package,) = _of(ctx, TsPackage).values()
+    (package,) = _of(ctx, TypeScriptPackage).values()
     assert package.name == "acme"
     assert sorted(package.module_ids) == sorted(m.id for m in modules)
-    dirs = _of(ctx, TsDirectory)
+    dirs = _of(ctx, TypeScriptDirectory)
     esm, cjs = dirs["node_modules/acme/dist/esm"], dirs["node_modules/acme/dist/cjs"]
     assert (esm.manifest_path, esm.module_type) == (
         "node_modules/acme/dist/esm/package.json",
@@ -241,7 +247,7 @@ def test_a_nameless_dependency_is_not_attributed_to_the_project(tmp_path):
         "node_modules/acme/i.js": "export {};\n",
     }
     ctx, modules, _ = _link(tmp_path, files)
-    packages = _of(ctx, TsPackage)
+    packages = _of(ctx, TypeScriptPackage)
     assert list(packages) == ["node_modules/acme"]
     assert packages["node_modules/acme"].module_ids == [modules[0].id]
 
@@ -253,10 +259,10 @@ def test_a_manifest_is_either_a_package_or_a_format_scope(tmp_path):
         "pkgs/sub/a.ts": "export {};\n",
     }
     ctx, modules, _ = _link(tmp_path, files)
-    packages = _of(ctx, TsPackage)
+    packages = _of(ctx, TypeScriptPackage)
     assert sorted(packages) == ["pkgs", "pkgs/sub"]
     assert packages["pkgs/sub"].module_ids == [modules[0].id]
-    dirs = _of(ctx, TsDirectory)
+    dirs = _of(ctx, TypeScriptDirectory)
     assert all(d.manifest_path is None for d in dirs.values())
     assert dirs["pkgs"].package_id == packages["pkgs"].id
 
@@ -273,7 +279,7 @@ def test_format_scopes_keep_their_entry_points(tmp_path):
         "node_modules/acme/utils/index.d.ts": "export declare const u: string;\n",
     }
     ctx, _, _ = _link(tmp_path, files)
-    utils = _of(ctx, TsDirectory)["node_modules/acme/utils"]
+    utils = _of(ctx, TypeScriptDirectory)["node_modules/acme/utils"]
     assert (utils.main, utils.types, utils.typings, utils.exports) == (
         "./index.js",
         "./index.d.ts",
@@ -282,7 +288,7 @@ def test_format_scopes_keep_their_entry_points(tmp_path):
     )
     assert utils.manifest_is_valid is True
     restored = record_to_entity(entity_to_record(utils))
-    assert isinstance(restored, TsDirectory)
+    assert isinstance(restored, TypeScriptDirectory)
     assert (restored.exports, restored.main, restored.manifest_is_valid) == (
         {".": "./index.js", "lineno": "./x.js"},
         "./index.js",
@@ -297,8 +303,8 @@ def test_an_invalid_format_scope_stays_observable(tmp_path):
         "src/a.js": "export {};\n",
     }
     ctx, modules, _ = _link(tmp_path, files)
-    (package,) = _of(ctx, TsPackage).values()
+    (package,) = _of(ctx, TypeScriptPackage).values()
     assert package.module_ids == [modules[0].id]
-    src = _of(ctx, TsDirectory)["src"]
+    src = _of(ctx, TypeScriptDirectory)["src"]
     assert (src.manifest_path, src.manifest_is_valid) == ("src/package.json", False)
-    assert _of(ctx, TsDirectory)["src"].package_id == package.id
+    assert _of(ctx, TypeScriptDirectory)["src"].package_id == package.id

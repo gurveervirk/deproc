@@ -6,21 +6,23 @@ from deproc.core.context import Context
 from deproc.core.interfaces import Linker
 
 from ..parser.models import TypeScriptModule
-from .models import TsDirectory, TsPackage
+from .models import TypeScriptDirectory, TypeScriptPackage
 
 
-class TypeScriptLinker(Linker[TypeScriptModule, TsDirectory | TsPackage]):
+class TypeScriptLinker(
+    Linker[TypeScriptModule, TypeScriptDirectory | TypeScriptPackage]
+):
     def link_files(
         self, nodes: list[TypeScriptModule], context: Context
-    ) -> list[TsDirectory | TsPackage]:
-        directories: dict[str, TsDirectory] = {}
-        manifests: dict[str, TsPackage] = {}
+    ) -> list[TypeScriptDirectory | TypeScriptPackage]:
+        directories: dict[str, TypeScriptDirectory] = {}
+        manifests: dict[str, TypeScriptPackage] = {}
         nearest: dict[str, str | None] = {}
-        packages: dict[str, TsPackage | None] = {}
+        packages: dict[str, TypeScriptPackage | None] = {}
 
-        def directory_for(path: str) -> TsDirectory:
+        def directory_for(path: str) -> TypeScriptDirectory:
             if path not in directories:
-                directories[path] = TsDirectory(
+                directories[path] = TypeScriptDirectory(
                     path=path,
                     fqn=path,
                     name=posixpath.basename(path),
@@ -46,7 +48,7 @@ class TypeScriptLinker(Linker[TypeScriptModule, TsDirectory | TsPackage]):
             nearest[path] = found
             return found
 
-        def package_for(path: str) -> TsPackage | None:
+        def package_for(path: str) -> TypeScriptPackage | None:
             if path in packages:
                 return packages[path]
             first = nearest_manifest(path)
@@ -117,14 +119,16 @@ class TypeScriptLinker(Linker[TypeScriptModule, TsDirectory | TsPackage]):
         return [*top_level, *found]
 
     @staticmethod
-    def _read_package(manifest: str, directory: str, context: Context) -> TsPackage:
+    def _read_package(
+        manifest: str, directory: str, context: Context
+    ) -> TypeScriptPackage:
         try:
             with open(os.path.join(context.base_path, manifest), "rb") as f:
                 data = json.loads(f.read().decode("utf-8-sig"))
         except (OSError, UnicodeDecodeError, ValueError, RecursionError):
             data = None
         if not isinstance(data, dict):
-            return TsPackage(
+            return TypeScriptPackage(
                 path=manifest,
                 fqn=directory or ".",
                 is_valid=False,
@@ -136,7 +140,7 @@ class TypeScriptLinker(Linker[TypeScriptModule, TsDirectory | TsPackage]):
             return value if isinstance(value, str) else None
 
         name = text("name")
-        return TsPackage(
+        return TypeScriptPackage(
             path=manifest,
             fqn=name or directory or ".",
             name=name,
