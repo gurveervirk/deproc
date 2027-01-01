@@ -51,18 +51,19 @@ class TypeScriptLinker(
         def package_for(path: str) -> TypeScriptPackage | None:
             if path in packages:
                 return packages[path]
-            first = nearest_manifest(path)
             owner = None
-            current = first
+            outermost = None
+            current = nearest_manifest(path)
             while current is not None:
+                outermost = current
                 if manifests[current].name:
                     owner = manifests[current]
                     break
                 if not current or posixpath.basename(current) == "node_modules":
                     break
                 current = nearest_manifest(posixpath.dirname(current))
-            if owner is None and first is not None:
-                owner = manifests[first]
+            if owner is None and outermost is not None:
+                owner = manifests[outermost]
             packages[path] = owner
             return owner
 

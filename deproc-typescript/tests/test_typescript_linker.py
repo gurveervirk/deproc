@@ -252,7 +252,7 @@ def test_a_nameless_dependency_is_not_attributed_to_the_project(tmp_path):
     assert packages["node_modules/acme"].module_ids == [modules[0].id]
 
 
-def test_a_manifest_is_either_a_package_or_a_format_scope(tmp_path):
+def test_the_outermost_nameless_manifest_owns_the_package(tmp_path):
     files = {
         "pkgs/package.json": {"private": True},
         "pkgs/sub/package.json": {"private": True},
@@ -260,11 +260,45 @@ def test_a_manifest_is_either_a_package_or_a_format_scope(tmp_path):
     }
     ctx, modules, _ = _link(tmp_path, files)
     packages = _of(ctx, TypeScriptPackage)
-    assert sorted(packages) == ["pkgs", "pkgs/sub"]
-    assert packages["pkgs/sub"].module_ids == [modules[0].id]
+    assert sorted(packages) == ["pkgs"]
+    assert packages["pkgs"].module_ids == [modules[0].id]
     dirs = _of(ctx, TypeScriptDirectory)
-    assert all(d.manifest_path is None for d in dirs.values())
-    assert dirs["pkgs"].package_id == packages["pkgs"].id
+    assert dirs["pkgs/sub"].manifest_path == "pkgs/sub/package.json"
+    assert dirs["pkgs"].manifest_path is None
+    assert dirs["pkgs/sub"].package_id == dirs["pkgs"].package_id == packages["pkgs"].id
+
+
+def test_a_nameless_app_with_a_commonjs_folder_is_one_package(tmp_path):
+    files = {
+        "package.json": {"private": True, "type": "module"},
+        "scripts/package.json": {"type": "commonjs"},
+        "scripts/build.js": "exports.run = 1;\n",
+        "src/main.js": "export {};\n",
+    }
+    ctx, modules, _ = _link(tmp_path, files)
+    (package,) = _of(ctx, TypeScriptPackage).values()
+    assert (package.fqn, package.module_type) == (".", "module")
+    assert sorted(package.module_ids) == sorted(m.id for m in modules)
+    scripts = _of(ctx, TypeScriptDirectory)["scripts"]
+    assert (scripts.manifest_path, scripts.module_type) == (
+        "scripts/package.json",
+        "commonjs",
+    )
+
+
+def test_a_nameless_dependency_keeps_its_nested_scopes(tmp_path):
+    files = {
+        "node_modules/acme/package.json": {"version": "1.0.0"},
+        "node_modules/acme/lib/i.js": "exports.a = 1;\n",
+        "node_modules/acme/dist/esm/package.json": {"type": "module"},
+        "node_modules/acme/dist/esm/i.js": "export const a = 1;\n",
+    }
+    ctx, modules, _ = _link(tmp_path, files)
+    (package,) = _of(ctx, TypeScriptPackage).values()
+    assert (package.fqn, package.version) == ("node_modules/acme", "1.0.0")
+    assert sorted(package.module_ids) == sorted(m.id for m in modules)
+    esm = _of(ctx, TypeScriptDirectory)["node_modules/acme/dist/esm"]
+    assert esm.module_type == "module"
 
 
 def test_format_scopes_keep_their_entry_points(tmp_path):
