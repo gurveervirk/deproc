@@ -2,7 +2,7 @@
 
 Releases are per package. Pushing a tag named `<package>-v<version>` runs `.github/workflows/publish.yml`, which validates the tag, runs the tests, runs a Code Provenance scan of the package's files changed since its previous tag, and publishes through PyPI trusted publishing. If the scanner is rate-limited or unavailable, the scan reports a warning and publishing continues without a provenance result. Releases are cut from `main` by the owner.
 
-Packages: `deproc-core`, `deproc-python`, `deproc-java`, `deproc-utils-tree-sitter`, `deproc-utils-python-env`.
+Packages: `deproc-core`, `deproc-python`, `deproc-java`, `deproc-typescript`, `deproc-utils-tree-sitter`, `deproc-utils-python-env`.
 
 ## Before tagging
 

@@ -5,13 +5,14 @@ members = [
     "deproc-utils-tree-sitter",
     "deproc-utils-python-env",
     "deproc-java",
+    "deproc-typescript",
 ]
 
 [tool.uv]
 package = false
 
 [tool.pytest.ini_options]
-testpaths = ["deproc-python", "deproc-core", "deproc-utils-python-env", "deproc-utils-tree-sitter", "deproc-java"]
+testpaths = ["deproc-python", "deproc-core", "deproc-utils-python-env", "deproc-utils-tree-sitter", "deproc-java", "deproc-typescript"]
 
 [tool.ruff]
 target-version = "py312"
@@ -26,9 +27,9 @@ select = ["E", "F", "I", "UP", "B", "SIM", "RUF", "C4", "D"]
 convention = "google"
 
 [tool.basedpyright]
-include = ["deproc-core", "deproc-python", "deproc-java", "deproc-utils-tree-sitter", "deproc-utils-python-env"]
+include = ["deproc-core", "deproc-python", "deproc-java", "deproc-typescript", "deproc-utils-tree-sitter", "deproc-utils-python-env"]
 exclude = ["**/tests", "**/.venv"]
-extraPaths = ["deproc-core", "deproc-python", "deproc-java", "deproc-utils-tree-sitter", "deproc-utils-python-env"]
+extraPaths = ["deproc-core", "deproc-python", "deproc-java", "deproc-typescript", "deproc-utils-tree-sitter", "deproc-utils-python-env"]
 venvPath = "."
 venv = ".venv"
 pythonVersion = "3.12"
