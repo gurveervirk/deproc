@@ -3,7 +3,8 @@ import json
 
 import pytest
 from deproc.core.context import Context
-from deproc.plugins.typescript import TypeScriptSourceParser
+from deproc.plugins.typescript import TypeScriptLinker, TypeScriptSourceParser
+from deproc.plugins.typescript.linker.models import TypeScriptPackage
 from deproc.plugins.typescript.parser.models import TypeScriptModule
 from deproc.plugins.typescript.utils.serialization import (
     TYPE_TO_CLASS,
@@ -41,7 +42,11 @@ def entities(tmp_path):
     path.write_text(SAMPLE)
     ctx = Context(base_path=str(tmp_path))
     ctx.source_root_id = "root-a"
-    TypeScriptSourceParser().parse_file(str(path), ctx)
+    (tmp_path / "package.json").write_text(
+        '{"name": "acme-app", "type": "module", "exports": {".": "./src/invoice.js"}}'
+    )
+    module = TypeScriptSourceParser().parse_file(str(path), ctx)
+    TypeScriptLinker().link_files([module], ctx)
     return list(ctx.entity_registry.values())
 
 
@@ -101,6 +106,12 @@ def test_record_fields_follow_the_shared_conventions(entities):
     assert "arguments_lineno" in total_meta
     assert "return_type_lineno" in total_meta
 
+    (package,) = by_type["NPM_PACKAGE"]
+    assert (package["name"], package["full_path"]) == ("acme-app", "acme-app")
+    assert json.loads(package["metadata_json"])["exports"] == {".": "./src/invoice.js"}
+    (directory,) = by_type["TYPESCRIPT_DIRECTORY"]
+    assert (directory["name"], directory["full_path"]) == ("src", "src")
+
     names = {(r["type"], r["full_path"]) for rs in by_type.values() for r in rs}
     assert ("PROPERTY", "src/invoice.Invoice.amount") in names
     assert ("VARIABLE", "src/invoice.x") in names
@@ -123,3 +134,22 @@ def test_unknown_record_type_is_ignored():
 def test_accepts_the_shared_plugin_keywords(entities):
     record = entity_to_record(entities[0], module_exports={}, registry=None)
     assert record is not None
+
+
+def test_exports_map_round_trips_verbatim(tmp_path):
+    exports = {"lineno": "./index.js", "default": "./index.js"}
+    (tmp_path / "package.json").write_text(
+        json.dumps({"name": "acme", "exports": exports})
+    )
+    (tmp_path / "a.ts").write_text("export {};\n")
+    ctx = Context(base_path=str(tmp_path))
+    module = TypeScriptSourceParser().parse_file(str(tmp_path / "a.ts"), ctx)
+    (package,) = [
+        e
+        for e in TypeScriptLinker().link_files([module], ctx)
+        if isinstance(e, TypeScriptPackage)
+    ]
+    record = entity_to_record(package)
+    assert record is not None
+    restored = record_to_entity(record)
+    assert restored is not None and restored.exports == exports

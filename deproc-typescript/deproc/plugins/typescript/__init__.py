@@ -1,3 +1,4 @@
+from .linker import TypeScriptLinker
 from .parser import (
     JAVASCRIPT_EXTENSIONS,
     TYPESCRIPT_EXTENSIONS,
@@ -7,5 +8,6 @@ from .parser import (
 __all__ = [
     "JAVASCRIPT_EXTENSIONS",
     "TYPESCRIPT_EXTENSIONS",
+    "TypeScriptLinker",
     "TypeScriptSourceParser",
 ]
