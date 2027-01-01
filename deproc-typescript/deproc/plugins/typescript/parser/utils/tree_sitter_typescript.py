@@ -1,3 +1,4 @@
+import re
 from functools import cache
 
 import tree_sitter_javascript
@@ -35,6 +36,43 @@ def _require_query(dialect: str) -> Query:
 def require_calls(root: Node, dialect: str) -> list[Node]:
     calls = QueryCursor(_require_query(dialect)).captures(root).get("call", [])
     return sorted(calls, key=lambda call: call.start_byte)
+
+
+_QUERIES = {
+    "assignment": "(assignment_expression) @match",
+    "define_property": (
+        "((call_expression function: (member_expression object: (identifier) @object"
+        " property: (property_identifier) @property)) @match"
+        ' (#eq? @object "Object") (#eq? @property "defineProperty"))'
+    ),
+}
+
+
+@cache
+def _query(dialect: str, name: str) -> Query:
+    return Query(get_language(dialect), _QUERIES[name])
+
+
+def query_matches(root: Node, dialect: str, name: str) -> list[Node]:
+    found = QueryCursor(_query(dialect, name)).captures(root).get("match", [])
+    return sorted(found, key=lambda node: (node.start_byte, -node.end_byte))
+
+
+_EXPORT_ATTRIBUTES = re.compile(
+    rb"\bexport\b[^;]*?\bfrom\s*(['\"])[^'\"\n]*\1\s*((?:with|assert)\s*\{[^{}]*\})"
+)
+
+
+def blank_export_attributes(data: bytes) -> bytes:
+    spans = [match.span(2) for match in _EXPORT_ATTRIBUTES.finditer(data)]
+    if not spans:
+        return data
+    out = bytearray(data)
+    for start, end in spans:
+        for index in range(start, end):
+            if out[index] not in (0x0A, 0x0D):
+                out[index] = 0x20
+    return bytes(out)
 
 
 def node_text(node: Node | None) -> str:

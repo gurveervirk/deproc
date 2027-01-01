@@ -25,11 +25,13 @@ from .models import (
     TypeScriptVariable,
 )
 from .utils.tree_sitter_typescript import (
+    blank_export_attributes,
     create_source_range,
     get_parser,
     has_token,
     name_value,
     node_text,
+    query_matches,
     require_calls,
     string_value,
 )
@@ -149,9 +151,35 @@ def _is_export_require_gap(node: Node) -> bool:
     )
 
 
+def _next_code_sibling(node: Node) -> Node | None:
+    following = node.next_named_sibling
+    while following is not None and following.type == "comment":
+        following = following.next_named_sibling
+    return following
+
+
+def _error_count(root: Node) -> int:
+    count = 0
+    stack = [root]
+    while stack:
+        node = stack.pop()
+        if node.is_missing or node.type == "ERROR":
+            count += 1
+        stack.extend(c for c in node.children if c.has_error or c.is_missing)
+    return count
+
+
+_SIGNATURE_RETURN_NODES = {
+    "type_annotation",
+    "type_predicate_annotation",
+    "asserts_annotation",
+}
+_SIGNATURE_PARTS = {"formal_parameters", "type_parameters", "comment"}
+
+
 def _is_global_block_error(node: Node) -> bool:
     named = [c for c in node.named_children if c.type != "comment"]
-    following = node.next_named_sibling
+    following = _next_code_sibling(node)
     return (
         node.type == "ERROR"
         and len(named) == 1
@@ -168,13 +196,20 @@ def _is_default_signature_error(node: Node) -> bool:
         return False
     first = next((c for c in statement.named_children if c.type != "comment"), None)
     tokens = [c.type for c in node.children if not c.is_named]
+    statement_parts = [c for c in statement.named_children if c.type != "comment"]
     return (
         statement.type == "expression_statement"
         and first is not None
         and first.type == "identifier"
         and node_text(first) == "export"
-        and tokens[:2] == ["default", "function"]
-        and any(c.type == "formal_parameters" for c in node.named_children)
+        and len(statement_parts) == 2
+        and tokens == ["default", "function"]
+        and sum(c.type == "formal_parameters" for c in node.named_children) == 1
+        and sum(c.type in _SIGNATURE_RETURN_NODES for c in node.named_children) <= 1
+        and all(
+            c.type in _SIGNATURE_PARTS or c.type in _SIGNATURE_RETURN_NODES
+            for c in node.named_children
+        )
     )
 
 
@@ -222,6 +257,7 @@ class TypeScriptSourceParser(SourceParser):
         self._module_path = ""
         self._recorded_requires: set[int] = set()
         self._cjs_exported: set[tuple[SymbolID, str | None]] = set()
+        self._recorded_assignments: set[int] = set()
         self._cjs_placeholders: dict[
             tuple[SymbolID, str | None], tuple[_Scope, Node, str, Node]
         ] = {}
@@ -237,7 +273,15 @@ class TypeScriptSourceParser(SourceParser):
 
         with open(path, "rb") as f:
             source = f.read().decode("utf-8", errors="replace")
-        root = get_parser(dialect).parse(source.encode("utf-8")).root_node
+        data = source.encode("utf-8")
+        parser = get_parser(dialect)
+        root = parser.parse(data).root_node
+        if root.has_error:
+            cleaned = blank_export_attributes(data)
+            if cleaned != data:
+                retry = parser.parse(cleaned).root_node
+                if _error_count(retry) < _error_count(root):
+                    root = retry
 
         relative_path = os.path.relpath(path, context.base_path).replace("\\", "/")
         lowered = path.lower()
@@ -259,10 +303,16 @@ class TypeScriptSourceParser(SourceParser):
         self._exports_whole_module = False
         self._recorded_requires = set()
         self._cjs_exported = set()
+        self._recorded_assignments = set()
         self._cjs_placeholders = {}
 
         scope = _Scope(fqn=module.fqn, entity_id=module.id)
         self._statements(root, scope, ambient=False)
+        for assignment in query_matches(root, dialect, "assignment"):
+            if assignment.id not in self._recorded_assignments:
+                self._commonjs_assignment(assignment, scope, assignment)
+        for call in query_matches(root, dialect, "define_property"):
+            self._define_property(call, scope)
         for call in require_calls(root, dialect):
             if (
                 call.start_byte not in self._recorded_requires
@@ -321,9 +371,9 @@ class TypeScriptSourceParser(SourceParser):
                 skip = None
                 continue
             if _is_global_block_error(child):
-                block = child.next_named_sibling
+                block = _next_code_sibling(child)
                 assert block is not None
-                self._namespace_chain(child, ["global"], block, scope, True)
+                self._namespace_chain(child, ["global"], block, scope, True, end=block)
                 skip = block.id
                 continue
             self._statement(child, scope, ambient)
@@ -743,7 +793,7 @@ class TypeScriptSourceParser(SourceParser):
             c for c in error.named_children if c.type == "formal_parameters"
         )
         return_type = next(
-            (c for c in error.named_children if c.type == "type_annotation"), None
+            (c for c in error.named_children if c.type in _SIGNATURE_RETURN_NODES), None
         )
         type_parameters = next(
             (c for c in error.named_children if c.type == "type_parameters"), None
@@ -837,11 +887,14 @@ class TypeScriptSourceParser(SourceParser):
                 if obj.type == "member_expression"
                 else obj.child_by_field_name("index")
             )
-            key_text = (
-                string_value(key)
-                if key is not None and key.type == "string"
-                else node_text(key)
-            )
+            if obj.type == "subscript_expression":
+                key_text = (
+                    string_value(key)
+                    if key is not None and key.type == "string"
+                    else None
+                )
+            else:
+                key_text = node_text(key)
             if (
                 inner is not None
                 and inner.type == "identifier"
@@ -868,8 +921,35 @@ class TypeScriptSourceParser(SourceParser):
             self._mark(scope, esm=False)
             self._import(scope, node, "side_effect", specifier)
             return
-        if expression.type != "assignment_expression":
+        if expression.type == "assignment_expression":
+            self._commonjs_assignment(expression, scope, node)
+
+    def _define_property(self, call: Node, scope: _Scope) -> None:
+        arguments = call.child_by_field_name("arguments")
+        args = [
+            a
+            for a in (arguments.named_children if arguments is not None else [])
+            if a.type != "comment"
+        ]
+        if len(args) != 3 or args[1].type != "string":
             return
+        target = args[0]
+        is_exports = (
+            target.type == "identifier" and node_text(target) == "exports"
+        ) or (self._commonjs_target(target) == ("default", None))
+        if not is_exports:
+            return
+        self._mark(scope, esm=False)
+        self._export(
+            scope,
+            call,
+            "cjs_named",
+            string_value(args[1]),
+            value_range=self._sr(args[2]),
+        )
+
+    def _commonjs_assignment(self, expression: Node, scope: _Scope, site: Node) -> bool:
+        chain = [expression]
         while True:
             outer_left = expression.child_by_field_name("left")
             outer_right = expression.child_by_field_name("right")
@@ -882,13 +962,15 @@ class TypeScriptSourceParser(SourceParser):
             ):
                 break
             expression = outer_right
+            chain.append(expression)
         left = expression.child_by_field_name("left")
         right = expression.child_by_field_name("right")
         target = self._commonjs_target(left) if left is not None else None
         if target is None or right is None:
-            return
-        targets: list[tuple[str, str | None, Node]] = [(*target, node)]
+            return False
+        targets: list[tuple[str, str | None, Node]] = [(*target, site)]
         while right.type == "assignment_expression":
+            chain.append(right)
             inner_left = right.child_by_field_name("left")
             inner_right = right.child_by_field_name("right")
             if inner_left is None or inner_right is None:
@@ -899,6 +981,7 @@ class TypeScriptSourceParser(SourceParser):
             elif inner_left.type != "identifier":
                 break
             right = inner_right
+        self._recorded_assignments.update(n.id for n in chain)
         self._mark(scope, esm=False)
         if (
             right.type == "unary_expression"
@@ -912,7 +995,7 @@ class TypeScriptSourceParser(SourceParser):
                     (scope.entity_id, exported_name),
                     (scope, site, export_kind, right),
                 )
-            return
+            return True
         for call in self._require_calls(right):
             self._record_require(scope, call)
         direct = self._require_specifier(right)
@@ -979,6 +1062,7 @@ class TypeScriptSourceParser(SourceParser):
                         else None
                     )
                     self._export(scope, prop, "cjs_named", key, local_name)
+        return True
 
     def _binds_require(self, function: Node) -> bool:
         parameters = function.child_by_field_name(
@@ -1514,19 +1598,20 @@ class TypeScriptSourceParser(SourceParser):
         body: Node | None,
         scope: _Scope,
         ambient: bool,
+        end: Node | None = None,
     ) -> tuple[str, SymbolID]:
         namespace = TypeScriptNamespace(
             name=parts[0],
             fqn=f"{scope.fqn}.{parts[0]}",
             parent_id=scope.entity_id,
-            source_range=self._sr(node),
+            source_range=self._span(node, end) if end is not None else self._sr(node),
             docstring_range=self._docstring(node),
             visibility=None,
             is_ambient=ambient,
         )
         if len(parts) > 1:
             inner_scope = _Scope(fqn=namespace.fqn, entity_id=namespace.id)
-            self._namespace_chain(node, parts[1:], body, inner_scope, ambient)
+            self._namespace_chain(node, parts[1:], body, inner_scope, ambient, end)
             namespace.inner_type_ids = inner_scope.types
         else:
             self._fill_namespace(namespace, body, ambient)

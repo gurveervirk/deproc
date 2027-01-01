@@ -1087,3 +1087,131 @@ class TestEighthReviewFindings:
         assert (export.exported_name, export.target_id) == ("default", function.id)
         assert function.signature is not None
         assert not module.has_syntax_errors
+
+
+class TestWholeFileCommonJs:
+    def _exports(self, tmp_path, name, content):
+        module, ctx = _parse(tmp_path, name, content)
+        return module, ctx, sorted(e.exported_name for e in _of(ctx, TypeScriptExport))
+
+    def test_assignment_inside_an_initializer(self, tmp_path):
+        module, ctx, names = self._exports(
+            tmp_path, "a.js", "var foo = module.exports = function () {};\n"
+        )
+        assert names == ["export="]
+        assert module.module_kind == "cjs"
+        (function,) = _of(ctx, TypeScriptFunction)
+        (export,) = _of(ctx, TypeScriptExport)
+        assert export.target_id == function.id
+
+    def test_alias_chain_inside_an_initializer(self, tmp_path):
+        module, _, names = self._exports(
+            tmp_path, "b.js", "var app = exports = module.exports = {};\n"
+        )
+        assert (names, module.module_kind) == (["export="], "cjs")
+
+    def test_comma_sequences(self, tmp_path):
+        _, _, names = self._exports(
+            tmp_path,
+            "c.js",
+            "exports.a = 1, exports.b = 2;\n"
+            "module.exports = _x, module.exports.__esModule = true;\n",
+        )
+        assert names == ["__esModule", "a", "b", "export="]
+
+    def test_blocks_try_iife_and_umd(self, tmp_path):
+        content = (
+            "if (process.env.X) { module.exports.a = 1; } else { exports.b = 2; }\n"
+            "try { exports.c = require('./c'); } catch (e) { exports.d = null; }\n"
+            "(function () { exports.e = 3; })();\n"
+            "(function (root, factory) {\n"
+            "  if (typeof exports === 'object') factory(exports);\n"
+            "})(this, function (exports) {\n"
+            "  exports.total = function (invoice) { return invoice.amount; };\n"
+            "});\n"
+        )
+        module, ctx, names = self._exports(tmp_path, "u.js", content)
+        assert names == ["a", "b", "c", "d", "e", "total"]
+        assert module.module_kind == "cjs"
+        assert [i.specifier for i in _of(ctx, TypeScriptImport)] == ["./c"]
+        assert "u.total" in _by_fqn(ctx, TypeScriptFunction)
+
+    def test_define_property_exports(self, tmp_path):
+        content = (
+            'Object.defineProperty(exports, "__esModule", { value: true });\n'
+            'Object.defineProperty(exports, "d", { enumerable: true, get: function () { return m.d; } });\n'
+            'Object.defineProperty(module.exports, "e", { value: 1 });\n'
+            'Object.defineProperty(other, "f", { value: 1 });\n'
+        )
+        module, _, names = self._exports(tmp_path, "d.js", content)
+        assert names == ["__esModule", "d", "e"]
+        assert module.module_kind == "cjs"
+
+    def test_top_level_assignments_are_recorded_once(self, tmp_path):
+        _, _, names = self._exports(
+            tmp_path, "o.js", "exports.a = exports.b = 1;\nmodule.exports.c = 2;\n"
+        )
+        assert names == ["a", "b", "c"]
+
+
+class TestImportAttributeReExports:
+    def test_re_exports_with_attributes_are_recorded(self, tmp_path):
+        content = (
+            'export { default as rates } from "./rates.json" with { type: "json" };\n'
+            'export * from "./more.json" with { type: "json" };\n'
+            "export const y = 1;\n"
+        )
+        module, ctx = _parse(tmp_path, "r.ts", content)
+        exports = {
+            (e.export_kind, e.exported_name, e.specifier)
+            for e in _of(ctx, TypeScriptExport)
+        }
+        assert ("re_export", "rates", "./rates.json") in exports
+        assert ("star", None, "./more.json") in exports
+        assert ("named", "y", None) in exports
+        assert not module.has_syntax_errors
+        y = _by_fqn(ctx, TypeScriptVariable)["r.y"]
+        assert y.source_range.lineno == 3
+
+    def test_javascript_re_export_with_attributes(self, tmp_path):
+        content = 'export { a } from "./a.json" with { type: "json" };\n'
+        module, ctx = _parse(tmp_path, "r.js", content)
+        assert [e.exported_name for e in _of(ctx, TypeScriptExport)] == ["a"]
+        assert not module.has_syntax_errors
+
+
+class TestCodeRabbitSixthRound:
+    def test_comment_between_global_and_its_block(self, tmp_path):
+        content = 'declare module "m" { global /* note */ { interface X {} } }\n'
+        module, ctx = _parse(tmp_path, "g.d.ts", content)
+        assert "m.global.X" in _by_fqn(ctx, TypeScriptInterface)
+        assert not module.has_syntax_errors
+
+    def test_broken_default_signature_stays_flagged(self, tmp_path):
+        module, _ = _parse(
+            tmp_path, "s.d.ts", "export default function (x: string): string extra;\n"
+        )
+        assert module.has_syntax_errors
+
+    def test_recovered_global_namespace_spans_its_block(self, tmp_path):
+        content = 'declare module "m" {\n  global {\n    interface X {}\n  }\n}\n'
+        _, ctx = _parse(tmp_path, "h.d.ts", content)
+        space = _by_fqn(ctx, TypeScriptNamespace)["m.global"]
+        assert (space.source_range.lineno, space.source_range.end_lineno) == (2, 4)
+
+    @pytest.mark.parametrize(
+        "annotation", ["x is string", "asserts x", "asserts x is string"]
+    )
+    def test_default_signature_keeps_predicate_return_types(self, tmp_path, annotation):
+        content = f"export default function (x: unknown): {annotation};\n"
+        module, ctx = _parse(tmp_path, "p.d.ts", content)
+        (function,) = _of(ctx, TypeScriptFunction)
+        assert function.signature.return_type_range is not None
+        assert not module.has_syntax_errors
+
+    def test_module_subscript_needs_a_string_index(self, tmp_path):
+        module, ctx = _parse(
+            tmp_path, "i.js", 'const exports = "other";\nmodule[exports].foo = 1;\n'
+        )
+        assert _of(ctx, TypeScriptExport) == []
+        assert module.module_kind == "script"
